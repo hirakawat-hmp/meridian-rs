@@ -1,6 +1,8 @@
 //! Budget optimization: the split of spend across paid channels with the highest
 //! incremental outcome.
 
+use std::f64::consts::PI;
+
 use serde::Serialize;
 
 use crate::Result;
@@ -133,9 +135,18 @@ pub fn optimize(analyzer: &Analyzer, options: &Options) -> Result<Optimization> 
         }
     }
     let at = |m: usize, spend: f64| Scenario { multiplier: multiplier(m, spend), frequency: frequency[m] };
+    // A steeper curve bends too sharply for `interpolate`.
+    let points: Vec<Vec<f64>> = (0..grid.len())
+        .map(|m| if analyzer.highest_slope(m) <= 2.0 { points(&grid[m]) } else { grid[m].clone() })
+        .collect();
     let scenarios: Vec<Vec<Scenario>> =
-        grid.iter().enumerate().map(|(m, g)| g.iter().map(|s| at(m, *s)).collect()).collect();
+        points.iter().enumerate().map(|(m, p)| p.iter().map(|s| at(m, *s)).collect()).collect();
     let outcomes = analyzer.mean_outcomes(scope, &scenarios)?;
+    let outcomes: Vec<Vec<f64>> = grid
+        .iter()
+        .zip(points.iter().zip(&outcomes))
+        .map(|(grid, (points, outcomes))| interpolate(grid, points, outcomes))
+        .collect();
     let after = hill_climb(&grid, &outcomes, options.goal, before.iter().sum());
 
     let metrics = |spend: &[f64], scenario: &dyn Fn(usize, f64) -> Scenario| {
@@ -155,6 +166,63 @@ pub fn optimize(analyzer: &Analyzer, options: &Options) -> Result<Optimization> 
 fn step_size(budget: f64, tolerance: f64) -> f64 {
     let tolerance = budget * tolerance;
     if tolerance < 1.0 { 1.0 } else { 10f64.powi(tolerance.log10() as i32 + 1) }
+}
+
+const N_POINTS: usize = 20;
+
+/// Splits ascending spends where they double. An outcome curve only has singularities at a spend
+/// of 0 or lower, or as far from 0 off the real line, so a polynomial fits each part to about
+/// 1e-14 of the outcome.
+fn parts(grid: &[f64]) -> impl Iterator<Item = &[f64]> {
+    let mut rest = grid;
+    std::iter::from_fn(move || {
+        let low = *rest.first()?;
+        let (part, more) = rest.split_at(rest.partition_point(|s| *s <= 2.0 * low));
+        rest = more;
+        Some(part)
+    })
+}
+
+/// The spends to compute outcomes at, for [`interpolate`]: Chebyshev points of each part, or all
+/// of a part that has few.
+fn points(grid: &[f64]) -> Vec<f64> {
+    let of = |part: &[f64]| {
+        if part.len() <= N_POINTS {
+            return part.to_vec();
+        }
+        let (low, high) = (part[0], part[part.len() - 1]);
+        let cos = |i: usize| (PI * i as f64 / (N_POINTS - 1) as f64).cos();
+        (0..N_POINTS).map(|i| (low + high) / 2.0 + (high - low) / 2.0 * cos(i)).collect()
+    };
+    parts(grid).flat_map(of).collect()
+}
+
+/// Outcomes at each spend in `grid`, given those at `points`.
+fn interpolate(grid: &[f64], mut points: &[f64], mut outcomes: &[f64]) -> Vec<f64> {
+    if points.len() == grid.len() {
+        return outcomes.to_vec();
+    }
+    let mut out = Vec::with_capacity(grid.len());
+    for part in parts(grid) {
+        let (x, y);
+        (x, points) = points.split_at(part.len().min(N_POINTS));
+        (y, outcomes) = outcomes.split_at(x.len());
+        out.extend(part.iter().map(|spend| {
+            if let Some(i) = x.iter().position(|x| x == spend) {
+                return y[i];
+            }
+            // The barycentric formula.
+            let (mut above, mut below) = (0.0, 0.0);
+            for (i, (x, y)) in x.iter().zip(y).enumerate() {
+                let end = if i == 0 || i == N_POINTS - 1 { 0.5 } else { 1.0 };
+                let weight = if i % 2 == 0 { end } else { -end } / (spend - x);
+                above += weight * y;
+                below += weight;
+            }
+            above / below
+        }));
+    }
+    out
 }
 
 fn falls(outcomes: &[f64]) -> bool {
@@ -226,6 +294,23 @@ mod tests {
         assert_eq!(step_size(5_000.0, 1e-4), 1.0);
         assert_eq!(step_size(50_000.0, 1e-4), 10.0);
         assert_eq!(step_size(3_000_000.0, 1e-4), 1000.0);
+    }
+
+    #[test]
+    fn interpolated_outcomes_are_exact() {
+        let grid: Vec<f64> = (0..3000).map(f64::from).collect();
+        let points = points(&grid);
+        assert!(points.len() < 250);
+        for slope in [0.5, 1.0, 1.5, 2.0] {
+            for half_saturation in [0.01, 1.0, 30.0, 1000.0, 1e6] {
+                let of = |spends: &[f64]| -> Vec<f64> {
+                    spends.iter().map(|s| crate::transform::hill(*s, half_saturation, slope)).collect()
+                };
+                for (got, want) in interpolate(&grid, &points, &of(&points)).iter().zip(of(&grid)) {
+                    assert!((got - want).abs() <= 2e-14 * want, "{slope} {half_saturation}: {got} {want}");
+                }
+            }
+        }
     }
 
     #[test]

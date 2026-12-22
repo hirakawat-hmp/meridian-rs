@@ -1,0 +1,99 @@
+name: 本家との速さの比較
+
+on:
+  workflow_dispatch:
+    inputs:
+      refs:
+        description: 測るRust版のブランチ、タグ、コミット。空白で区切って複数。空なら上で選んだもの
+      cases:
+        description: サンプルデータとモデル。benchmark.pyのCASESの名前
+        default: '["national", "national-rf", "national-all", "geo", "geo-rf", "geo-gqv", "full-funnel", "geo-all"]'
+      seeds:
+        description: 乱数の種。データと種の組ごとに別のランナーで学習する
+        default: "[1, 2, 3]"
+      keep:
+        description: 1チェーンあたりの保存回数。チェーンは4本
+        default: "4000"
+  # A quick run, to notice when the comparison itself breaks.
+  pull_request:
+    paths:
+      - .github/workflows/benchmark.yml
+      - crates/meridian/examples/benchmark.rs
+      - crates/meridian/reference/benchmark.py
+
+permissions:
+  contents: read
+
+jobs:
+  fit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        case: ${{ fromJSON(inputs.cases || '["national", "national-rf", "national-all"]') }}
+        seed: ${{ fromJSON(inputs.seeds || '[1]') }}
+    env:
+      MERIDIAN_BACKEND: jax
+      REFS: ${{ inputs.refs }}
+      CASE: ${{ matrix.case }}
+      SEED: ${{ matrix.seed }}
+      KEEP: ${{ inputs.keep || '4000' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/checkout@v7
+        with:
+          repository: google/meridian
+          ref: v2.3.0
+          path: upstream
+          sparse-checkout: meridian/data/simulated_data/csv
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install google-meridian==2.3.0
+      - name: Rust版をビルドする
+        run: |
+          mkdir "$RUNNER_TEMP/bin"
+          for ref in ${REFS:-HEAD}; do
+            commit=$(git rev-parse --verify --quiet "$ref^{commit}" || git rev-parse --verify "origin/$ref^{commit}")
+            source="$RUNNER_TEMP/$commit"
+            [ -d "$source" ] || git worktree add --detach "$source" "$commit"
+            # Versions from before the comparison do not have its program.
+            cp crates/meridian/examples/benchmark.rs "$source/crates/meridian/examples/"
+            cargo build --release --locked -p meridian --example benchmark --manifest-path "$source/Cargo.toml"
+            cp "$source/target/release/examples/benchmark" "$RUNNER_TEMP/bin/$commit"
+            [ "$ref" = HEAD ] && ref=$GITHUB_REF_NAME
+            echo "$ref (${commit::7})=$RUNNER_TEMP/bin/$commit" >> "$RUNNER_TEMP/builds"
+          done
+      - name: Rust版と本家を続けて学習する
+        run: |
+          mapfile -t builds < "$RUNNER_TEMP/builds"
+          python crates/meridian/reference/benchmark.py run upstream/meridian/data/simulated_data/csv \
+            "$CASE" "$SEED" "$KEEP" "$RUNNER_TEMP/$CASE-$SEED.json" "${builds[@]}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: fit-${{ matrix.case }}-${{ matrix.seed }}
+          path: ${{ runner.temp }}/${{ matrix.case }}-${{ matrix.seed }}.json
+
+  summary:
+    needs: fit
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: fit-*
+          path: fits
+          merge-multiple: true
+      - run: python3 crates/meridian/reference/benchmark.py summary fits/*.json > summary.md
+      - run: cat summary.md | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: summary
+          path: |
+            summary.md
+            fits
