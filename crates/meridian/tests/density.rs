@@ -9,7 +9,8 @@ use serde_json::Value;
 
 mod sample_data;
 use sample_data::{
-    CONTROLS, holdout, load, load_frequency, load_funnel, load_treatments, set_treatment_options,
+    CONTROLS, changepoints, holdout, load, load_frequency, load_funnel, load_treatments,
+    set_treatment_options,
 };
 
 fn calibration(channel: Option<&str>, start: &str, end: Option<&str>) -> CalibrationPeriod {
@@ -134,6 +135,25 @@ fn case(name: &str) -> Model {
             spec.treatment_prior_types = vec![PriorType::Coefficient];
             return Model::new(&load_treatments(true, 0, 1), &spec).unwrap();
         }
+        "national_changepoints" => {
+            (data.0, spec.knots) = (false, Knots::Default);
+            spec.changepoints = changepoints(&[("Channel1", &["2023-01-02", "2022-01-03"])]);
+            spec.paid_prior_types = vec![PriorType::Coefficient];
+        }
+        "changepoints" => {
+            spec.media_effects = MediaEffects::Normal;
+            spec.changepoints =
+                changepoints(&[("Channel1", &["2022-01-03", "2023-01-02"]), ("Channel3", &["2022-06-27"])]);
+            return Model::new(&load_frequency(false), &spec).unwrap();
+        }
+        "normal_changepoints" => {
+            data.2 = 5;
+            spec.hill_before_adstock = true;
+            spec.changepoint_effects = MediaEffects::Normal;
+            spec.changepoints =
+                changepoints(&[("Channel0", &["2022-06-27"]), ("Channel2", &["2022-01-03", "2023-01-02"])]);
+            spec.paid_prior_types = vec![PriorType::Mroi];
+        }
         _ => panic!("unknown case {name}"),
     }
     Model::new(&load(data.0, data.1, data.2), &spec).unwrap()
@@ -239,6 +259,36 @@ fn rejects_prior_types_that_do_not_fit() {
     assert!(organic.contains("only for paid channels"), "{organic}");
 }
 
+#[test]
+fn rejects_changepoints_that_do_not_fit() {
+    let error = |geo: bool, set: &dyn Fn(&mut ModelSpec)| {
+        let mut spec = ModelSpec { knots: Knots::At(vec![0, 49]), ..Default::default() };
+        set(&mut spec);
+        Model::new(&load(geo, true, 0), &spec).err().unwrap().to_string()
+    };
+    let one = |channel, dates| changepoints(&[(channel, dates)]);
+    let unknown = error(true, &|s| s.changepoints = one("Channel9", &["2022-01-03"]));
+    assert!(unknown.contains("`Channel9`"), "{unknown}");
+    let no_date = error(true, &|s| s.changepoints = one("Channel1", &["2022-01-04"]));
+    assert!(no_date.contains("no KPI on `2022-01-04`"), "{no_date}");
+    for dates in [&["2021-01-25"][..], &["2022-01-03", "2022-01-03"], &[]] {
+        let first = error(true, &|s| s.changepoints = one("Channel1", dates));
+        assert!(first.contains("must be different dates after the first one"), "{first}");
+    }
+    let calibration = error(true, &|s| {
+        s.changepoints = one("Channel1", &["2022-01-03"]);
+        s.roi_calibration = calibrations();
+    });
+    assert!(calibration.contains("`Channel1` cannot have both"), "{calibration}");
+    // The date of the second knot, then one of two channels.
+    let knot = error(false, &|s| s.changepoints = one("Channel1", &["2022-01-03"]));
+    assert!(knot.contains("is on a knot or that of another channel"), "{knot}");
+    let shared = error(false, &|s| {
+        s.changepoints = changepoints(&[("Channel0", &["2022-06-27"]), ("Channel1", &["2022-06-27"])]);
+    });
+    assert!(shared.contains("is on a knot or that of another channel"), "{shared}");
+}
+
 /// Covers the map to the unbounded space, which the reference does not.
 #[test]
 fn unbounded_gradient_matches_finite_differences() {
@@ -251,6 +301,8 @@ fn unbounded_gradient_matches_finite_differences() {
         "frequency_calibration",
         "frequency_prior_types",
         "coefficient",
+        "changepoints",
+        "normal_changepoints",
     ] {
         let model = case(name);
         let q: Vec<f64> = (0..model.dim()).map(|i| (i as f64 * 0.7).sin() * 0.5).collect();

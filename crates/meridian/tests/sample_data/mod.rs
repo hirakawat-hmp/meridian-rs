@@ -1,5 +1,7 @@
 //! Meridian's simulated data; see `tests/data/README.md`.
 
+use std::collections::BTreeMap;
+
 use meridian::data::{ChannelColumns, Columns, InputData, KpiType, OrganicColumns};
 use meridian::holdout::{HeldOutPeriod, Holdout};
 use meridian::model::{MediaEffects, ModelSpec, TreatmentBaseline};
@@ -59,6 +61,14 @@ pub fn holdout() -> Holdout {
         },
         HeldOutPeriod { start: Some("2023-10-02".into()), ..Default::default() },
     ])
+}
+
+#[allow(dead_code)]
+pub fn changepoints(by_channel: &[(&str, &[&str])]) -> BTreeMap<String, Vec<String>> {
+    let owned = |(channel, dates): &(&str, &[&str])| {
+        (channel.to_string(), dates.iter().map(|d| d.to_string()).collect())
+    };
+    by_channel.iter().map(owned).collect()
 }
 
 /// The data of a stage of Meridian's full-funnel notebook.

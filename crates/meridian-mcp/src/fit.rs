@@ -57,6 +57,9 @@ impl Models {
         let mut main = spec.model.clone();
         let mediator = match &spec.full_funnel {
             Some(funnel) => {
+                if !main.changepoints.is_empty() || !funnel.model.changepoints.is_empty() {
+                    return Err(Error::invalid("a full-funnel model cannot have changepoints"));
+                }
                 if !main.unsaturated_channels.contains(&funnel.mediator) {
                     main.unsaturated_channels.push(funnel.mediator.clone());
                 }

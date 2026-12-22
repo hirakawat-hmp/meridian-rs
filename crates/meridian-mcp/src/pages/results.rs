@@ -2,11 +2,12 @@
 
 use std::f64::consts::PI;
 
+use meridian::analysis::ChangingEffect;
 use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
-    Explored, Stat, Words, balanced, commas, date_ticks, decimals, everywhere, finish, fit, grid,
+    Explored, Stat, Words, balanced, commas, date, date_ticks, decimals, everywhere, finish, fit, grid,
     no_outliers, number, numbered, outliers_title, path, percent, to_check,
 };
 use crate::error::Result;
@@ -177,6 +178,7 @@ struct Asked {
     target_mroi: Option<f64>,
     /// How far each channel may fall and rise.
     max_change: Vec<(f64, f64)>,
+    changing_effect: ChangingEffect,
 }
 
 #[derive(Deserialize)]
@@ -254,7 +256,8 @@ pub fn pages(data: &Value, w: &Words) -> Result<Vec<Page>> {
         full_funnel(funnel, &d.channels, w, &mut out);
     }
     if let (Some(budget), Some(asked)) = (&d.optimization, &d.optimize) {
-        optimization(budget, asked, w, &mut out);
+        let changes = d.spec["model"]["changepoints"].as_object().is_some_and(|c| !c.is_empty());
+        optimization(budget, asked, changes, w, &mut out);
     }
     settings(&d, w, &mut out);
     Ok(finish(out))
@@ -1363,7 +1366,14 @@ fn full_funnel(f: &Funnel, c: &Channels, w: &Words, out: &mut Vec<Page>) {
     }
 }
 
-fn optimization(b: &Budget, asked: &Asked, w: &Words, out: &mut Vec<Page>) {
+fn optimization(b: &Budget, asked: &Asked, changes: bool, w: &Words, out: &mut Vec<Page>) {
+    let effect = match &asked.changing_effect {
+        ChangingEffect::Latest if changes => "途中で変わる広告効果は、最後の値を使った。".into(),
+        ChangingEffect::On(day) if changes => {
+            format!("途中で変わる広告効果は、{}の値を使った。", date(day))
+        }
+        _ => String::new(),
+    };
     let (Some((before, from)), Some((after, to))) = (b.before.split_last(), b.after.split_last()) else {
         return;
     };
@@ -1468,7 +1478,9 @@ fn optimization(b: &Budget, asked: &Asked, w: &Words, out: &mut Vec<Page>) {
             notes.push(("動かせる幅を変えて比べたい".to_string(), body));
         }
         page.points(876.0, 340.0, 356.0, 130.0, &notes);
-        page.note("細い線は、動かせる範囲。灰色の縦線が今の広告費。地域と時期の配り方は過去と同じとした。");
+        page.note(format!(
+            "細い線は、動かせる範囲。灰色の縦線が今の広告費。地域と時期の配り方は過去と同じとした。{effect}"
+        ));
         out.push(page);
     }
     let has_frequency = b.frequency.iter().any(Option::is_some);
@@ -1581,6 +1593,14 @@ fn settings(d: &Data, w: &Words, out: &mut Vec<Page>) {
     if let Some(periods) = model["roi_calibration"].as_array().filter(|p| !p.is_empty()) {
         let what = format!("指定した期間{}件（指定のないチャネルは全期間）", periods.len());
         rows.insert(1, vec!["ROIの想定の対象".into(), what]);
+    }
+    if let Some(changes) = model["changepoints"].as_object().filter(|c| !c.is_empty()) {
+        let one = |(channel, dates): (&String, &Value)| {
+            let dates = dates.as_array().into_iter().flatten().filter_map(Value::as_str).map(date);
+            format!("{}（{}）", w.name(channel), dates.collect::<Vec<_>>().join("、"))
+        };
+        let what = changes.iter().map(one).collect::<Vec<_>>().join("、");
+        rows.insert(1, vec!["効果が変わる日".into(), fit(&what, 16.0, 760.0)]);
     }
     let columns = [("レポートでの名前", 230.0, false), ("CSVの列", 330.0, false)];
     let tables = Table::new(LEFT, 136.0, &columns, w.columns()).pages(48.0, 500.0);

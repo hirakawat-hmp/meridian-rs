@@ -26,9 +26,9 @@ pub struct KnotWeight {
 }
 
 impl Knots {
-    /// Returns the number of knots and the weights of each time period.
-    pub fn weights(&self, n_times: usize, is_national: bool) -> Result<(usize, Vec<KnotWeight>)> {
-        let at = match self {
+    /// Time indices of the knots, in order.
+    pub(crate) fn times(&self, n_times: usize, is_national: bool) -> Result<Vec<usize>> {
+        Ok(match self {
             Knots::Default if is_national => vec![0],
             Knots::Default => (0..n_times).collect(),
             Knots::Count(n) => {
@@ -52,7 +52,12 @@ impl Knots {
                 }
                 at
             }
-        };
+        })
+    }
+
+    /// Returns the number of knots and the weights of each time period.
+    pub fn weights(&self, n_times: usize, is_national: bool) -> Result<(usize, Vec<KnotWeight>)> {
+        let at = self.times(n_times, is_national)?;
         let weights = (0..n_times)
             .map(|t| {
                 let right = at.partition_point(|&k| k < t);

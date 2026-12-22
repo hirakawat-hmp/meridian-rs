@@ -34,6 +34,7 @@ default, so give only what differs.
 | `media_effects` | `log_normal` | `normal` if a channel may have a negative effect in some geos. |
 | `unique_sigma_for_each_geo` | false | If the noise differs much between geos. |
 | `roi_calibration` | none: all dates | If what is known about the ROI, such as from an experiment, is about some dates only. Below. |
+| `changepoints` | none | If the effect of a paid channel changed on a known date, such as with a new creative or agency. Below. |
 | `holdout` | none | To see how well the model predicts data it was not fitted to. Below. |
 | `priors` | Meridian's | Below. |
 | `paid_prior_types` | `["roi"]` | What the prior of a paid channel is about, if not the ROI. Below. |
@@ -53,6 +54,25 @@ All dates still count for the fit, and the results are still of all dates.
 *   Set `roi_m` of the channel to what the experiment found, with a `sigma` that
     fits its uncertainty. The period alone, with the default prior, says little.
 *   The ROI checks of `health` are about the ROI of these dates.
+
+## Changepoints
+
+`{"TV": ["2024-04-01"]}` gives TV one effect before this date and another from
+then on. Only for paid channels.
+
+*   Ask what happened on the date. Without a known reason, leave this out: each
+    interval has less data than the whole.
+*   The dates must be dates of the KPI data, other than the first.
+*   Use few knots, and none on a changepoint (`{"at": [indices]}`). With the
+    default of one per date, the baseline takes up the change. In a national
+    model, a changepoint on a knot or on that of another channel is an error.
+*   The prior on the ROI, or of another type, is still about all dates together.
+*   `priors.zeta_m` is how much the effect may differ between intervals.
+    `half_normal` with an `sd` of 0.5 by default.
+*   `changepoint_effects` is the `media_effects` of these channels, `log_normal`
+    by default.
+*   Not with `roi_calibration` of the same channel, nor in a full-funnel model.
+*   For the ROI of an interval, call `get_results` with its dates as `period`.
 
 ## Holdout
 

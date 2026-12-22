@@ -24,7 +24,6 @@
 
 ## 未対応の機能
 
-- 時変のメディア効果(`ModelSpec.changepoints`、2.3.0で追加)
 - 複数モデルの予算最適化(`MultiModelBudgetOptimizer`、2.3.0で追加)
 - 実験結果からROIの事前分布を作る機能(`CalibrationBuilder`)
 - ノットの自動選択(AKS)

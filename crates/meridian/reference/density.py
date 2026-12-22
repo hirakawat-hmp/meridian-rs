@@ -147,6 +147,16 @@ def merge_frequency(values, fill):
   return out
 
 
+def merge_changepoints(ctx, values):
+  """`varphi_m` of the Rust model: the intervals of one channel after another, without padding."""
+  infos = {"varphi_m": ctx._media_changepoint_info, "varphi_rf": ctx._rf_changepoint_info}
+  infos = {k: info for k, info in infos.items() if info is not None}
+  out = {k: v for k, v in values.items() if k not in infos}
+  if infos:
+    out["varphi_m"] = np.concatenate([np.asarray(values[k])[..., info.mask] for k, info in infos.items()], axis=-1)
+  return out
+
+
 def evaluate(data, model_spec, n_points=3):
   import jax
 
@@ -206,6 +216,12 @@ def evaluate(data, model_spec, n_points=3):
             f"beta_{geo_kind}_dev": rng.normal(size=(n_geos, n)),
             effect: rng.uniform(0.2, 4, size=n) if kind == "rf" else rng.uniform(0.005, 0.1, size=n),
         }
+    for kind, info in [("m", ctx._media_changepoint_info), ("rf", ctx._rf_changepoint_info)]:
+      if info is not None:
+        theta |= {
+            f"zeta_{kind}": rng.uniform(0.1, 1, size=info.n_channels),
+            f"varphi_{kind}": rng.normal(size=info.mask.shape) * info.mask,
+        }
     names = effect_names(model_spec)
     for place, name in names.items():
       if place in theta and "contribution" in name and "contribution" not in place:
@@ -213,7 +229,8 @@ def evaluate(data, model_spec, n_points=3):
     theta = {k: np.asarray(v, dtype=np.float64) for k, v in theta.items()}
     value, grad = jax.value_and_grad(lambda x: density.log_prob(**{names.get(k, k): v for k, v in x.items()}))(theta)
     keep = [k for k in theta if k not in fixed]
-    merge = lambda x: merge_frequency(x, {k: np.full(theta[k].shape, np.nan) for k in fixed if k in theta})
+    fill = {k: np.full(theta[k].shape, np.nan) for k in fixed if k in theta}
+    merge = lambda x: merge_frequency(merge_changepoints(ctx, x), fill)
     flat = lambda x: np.asarray(x, dtype=np.float64).T.ravel().tolist()
     points.append({
         "log_density": float(value),
@@ -308,6 +325,26 @@ if __name__ == "__main__":
           spec.ModelSpec(
               media_effects_dist="normal", knots=10, media_prior_type="coefficient",
               non_media_treatments_prior_type="coefficient"),
+          n_points=2),
+      "national_changepoints": evaluate(
+          load_data(geo=False),
+          spec.ModelSpec(
+              changepoints={"Channel1": ["2023-01-02", "2022-01-03"]}, media_prior_type="coefficient",
+              changepoint_media_prior_type="coefficient"),
+          n_points=2),
+      # Log-normal effects for these channels alone.
+      "changepoints": evaluate(
+          load_frequency(organic=False),
+          spec.ModelSpec(
+              media_effects_dist="normal", knots=10,
+              changepoints={"Channel1": ["2022-01-03", "2023-01-02"], "Channel3": ["2022-06-27"]}),
+          n_points=2),
+      "normal_changepoints": evaluate(
+          load_data(geo=True, media_only_dates=5),
+          spec.ModelSpec(
+              hill_before_adstock=True, knots=10, media_prior_type="mroi", changepoint_media_prior_type="mroi",
+              changepoint_media_effects_dist="normal",
+              changepoints={"Channel0": ["2022-06-27"], "Channel2": ["2022-01-03", "2023-01-02"]}),
           n_points=2),
   }
   (DATA / "density.json").write_text(json.dumps(cases).replace("NaN", "null"))

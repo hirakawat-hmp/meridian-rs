@@ -15,7 +15,7 @@ use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Router, serve};
-use meridian::analysis::{Scope, SpendGrid};
+use meridian::analysis::{ChangingEffect, Scope, SpendGrid};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -386,7 +386,9 @@ async fn scenario(State(app): State<Arc<App>>, Path(id): Path<String>, body: Byt
                 let multipliers: Vec<f64> =
                     (0..=MAX_MULTIPLIER * STEPS).map(|i| i as f64 / STEPS as f64).collect();
                 let fitted = Fitted::load(store, &id)?;
-                let grid = fitted.analyzer()?.spend_grid(&Scope::from(plan.period.clone()), &multipliers)?;
+                // As the recommended budget.
+                let analyzer = fitted.analyzer()?.with_effect(&ChangingEffect::default())?;
+                let grid = analyzer.spend_grid(&Scope::from(plan.period.clone()), &multipliers)?;
                 Planned { model_id: id.clone(), period: plan.period, grid }
             }
         };

@@ -49,6 +49,10 @@ A bound without `channel` is for all channels that have none of their own.
 *   **`period`**: `start` and `end`, inclusive, as yyyy-mm-dd.
 *   **`geos`**: a list of names. The budget is split over the channels within
     these geos together, not between geos.
+*   **`changing_effect`**: only for models with `changepoints`. `"latest"`, the
+    default, takes the effect after the last changepoint for all dates, as if it
+    will last. `before` then differs from `get_results`. `"history"` takes that
+    of each date, `{"on": "2024-04-01"}` that of one date.
 *   **`use_optimal_frequency`**: true by default. Only for channels with reach
     and frequency.
 *   **`max_frequency`**: upper limit of the search for the best frequency.

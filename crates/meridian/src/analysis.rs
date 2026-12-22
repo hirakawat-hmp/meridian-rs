@@ -3,7 +3,8 @@
 
 use std::ops::Range;
 
-use serde::Serialize;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 use crate::Result;
 use crate::data::{Media, mean};
@@ -267,13 +268,30 @@ pub(crate) fn frequency_grid(highest: f64) -> Vec<f64> {
     (0..n_steps).map(|i| 1.0 + i as f64 * 0.1).collect()
 }
 
+/// Which effect the channels with changepoints have.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangingEffect {
+    /// That of the last changepoint on all dates, as if it will last.
+    #[default]
+    Latest,
+    /// That of each date, as in the past.
+    History,
+    /// That of this date on all dates.
+    On(String),
+}
+
+#[derive(Clone)]
 pub struct Analyzer<'a> {
+    /// The date whose effects apply to all dates. `None` is that of each date itself.
+    effects_of: Option<usize>,
     pub(crate) model: &'a Model,
     pub(crate) chain_lengths: Vec<usize>,
     pub(crate) draws: Vec<&'a [f64]>,
     mediators: Vec<Mediator<'a>>,
 }
 
+#[derive(Clone)]
 struct Mediator<'a> {
     /// Its position among the channels of the final-stage model.
     channel: usize,
@@ -294,7 +312,21 @@ impl<'a> Analyzer<'a> {
         if draws.is_empty() || draws.iter().any(|d| d.len() != model.n_params()) {
             return Err("the draws are empty or from another model".into());
         }
-        Ok(Analyzer { model, chain_lengths, draws, mediators: vec![] })
+        Ok(Analyzer { effects_of: None, model, chain_lengths, draws, mediators: vec![] })
+    }
+
+    /// By default, the effect is [`ChangingEffect::History`].
+    pub fn with_effect(mut self, effect: &ChangingEffect) -> Result<Self> {
+        let times = &self.model.data.times;
+        self.effects_of = match effect {
+            ChangingEffect::Latest => Some(times.len() - 1),
+            ChangingEffect::History => None,
+            ChangingEffect::On(date) => {
+                let time = times.iter().position(|t| t == date);
+                Some(time.ok_or_else(|| format!("no KPI on `{date}`"))?)
+            }
+        };
+        Ok(self)
     }
 
     pub fn paid_channels(&self) -> Vec<&'a str> {
@@ -316,6 +348,9 @@ impl<'a> Analyzer<'a> {
         }
         if self.model.saturates(channel) {
             return Err(format!("the mediator `{name}` must be in `unsaturated_channels`").into());
+        }
+        if self.model.has_changepoints() || model.has_changepoints() {
+            return Err("full-funnel models cannot have changepoints".into());
         }
         if self.mediators.iter().any(|m| m.channel == channel) {
             return Err(format!("the mediator `{name}` has two models").into());
@@ -415,7 +450,7 @@ impl<'a> Analyzer<'a> {
         let names = self.model.data.organic_media.iter().map(|c| c.name.as_str());
         let organic = names.zip(impressions[n_paid..].iter().copied()).collect();
         self.unpaid_metrics(scope, organic, |i, theta, weights| {
-            path(self.model, theta, n_paid + i, weights).outcome(Scenario::default())
+            path(self.model, theta, n_paid + i, weights, None).outcome(Scenario::default())
         })
     }
 
@@ -663,14 +698,15 @@ impl<'a> Analyzer<'a> {
         };
         // The scaled KPI of a model, `[geo][time]`.
         let effect = |model: &Model, theta: &[f64], m: usize| -> Vec<f64> {
-            let beta = model.channel_forward(m, theta).beta;
+            // One effect on all dates, so that the shares are those of the adstock.
+            let beta = model.coefficients(m, &model.channel_forward(m, theta).beta, Some(model.n_times - 1));
             // Reach varies, at the average frequency.
             let frequency = model.frequency(m).map(|f| {
                 let geos = f.chunks(model.n_media_times);
                 geos.flat_map(|f| vec![mean(f); f.len()]).collect::<Vec<_>>()
             });
             let out = model.transform(m, theta, &pulse(model, m), frequency.as_deref()).output;
-            out.iter().enumerate().map(|(i, x)| x * beta[i / model.n_times]).collect()
+            out.iter().zip(beta).map(|(x, beta)| x * beta).collect()
         };
         let by_lag = |kpi: &[f64]| -> Vec<f64> {
             let geos = || kpi.chunks(model.n_times).zip(&model.data.population);
@@ -796,9 +832,12 @@ impl<'a> Analyzer<'a> {
             self.mediators.iter().map(|m| (m, self.mediator_weights(m, draw, weights))).collect();
         let paths = |m: usize| {
             let indirect = mediated.iter().filter_map(|(mediator, weights)| {
-                Some(path(mediator.model, mediator.draws[draw], mediator.paid[m]?, weights))
+                Some(path(mediator.model, mediator.draws[draw], mediator.paid[m]?, weights, None))
             });
-            Paths { remaining: path(self.model, self.draws[draw], m, weights), indirect: indirect.collect() }
+            Paths {
+                remaining: path(self.model, self.draws[draw], m, weights, self.effects_of),
+                indirect: indirect.collect(),
+            }
         };
         (0..self.model.data.channels.len()).map(paths).collect()
     }
@@ -823,21 +862,24 @@ impl<'a> Analyzer<'a> {
     fn mediator_weights(&self, mediator: &Mediator, draw: usize, weights: &[f64]) -> Vec<f64> {
         let n_times = self.model.n_times;
         let (decay, coefficients) = self.mediator_effect(mediator, draw);
-        pull_through_adstock(weights, n_times, n_times, &decay, &coefficients)
+        let scaled: Vec<f64> =
+            weights.iter().enumerate().map(|(i, w)| w * coefficients[i / n_times]).collect();
+        pull_through_adstock(&scaled, n_times, n_times, &decay)
     }
 
     /// Expected outcome of a draw, given the observed media and treatments or the baseline.
     fn expected_outcome(&self, draw: usize, weights: &[f64], with_media: bool) -> f64 {
         let is_mediator = |m: usize| self.mediators.iter().any(|x| x.channel == m);
-        let own = expected_outcome(self.model, self.draws[draw], weights, !with_media, |m| {
-            with_media && !is_mediator(m)
-        });
+        let own =
+            expected_outcome(self.model, self.draws[draw], weights, !with_media, self.effects_of, |m| {
+                with_media && !is_mediator(m)
+            });
         // The mediator is what its own model expects. As in Meridian, organic media there
         // stays as observed. So do treatments.
         let through = self.mediators.iter().map(|x| {
             let weights = self.mediator_weights(x, draw, weights);
             let n_paid = x.model.data.channels.len();
-            expected_outcome(x.model, x.draws[draw], &weights, false, |m| with_media || m >= n_paid)
+            expected_outcome(x.model, x.draws[draw], &weights, false, None, |m| with_media || m >= n_paid)
         });
         own + through.sum::<f64>()
     }
@@ -848,10 +890,9 @@ impl<'a> Analyzer<'a> {
         let mut y = model.expected_without_media(theta, false);
         for m in 0..model.media.len() {
             let c = model.channel_forward(m, theta);
-            for ((y, x), beta) in
-                y.chunks_mut(model.n_times).zip(c.transformed.output.chunks(model.n_times)).zip(c.beta)
-            {
-                y.iter_mut().zip(x).for_each(|(y, x)| *y += beta * x);
+            let beta = model.coefficients(m, &c.beta, self.effects_of);
+            for ((y, x), beta) in y.iter_mut().zip(&c.transformed.output).zip(beta) {
+                *y += beta * x;
             }
         }
         let center = model.kpi_mean / model.kpi_sd;
@@ -911,6 +952,7 @@ fn expected_outcome(
     theta: &[f64],
     weights: &[f64],
     at_baseline: bool,
+    effects_of: Option<usize>,
     includes: impl Fn(usize) -> bool,
 ) -> f64 {
     let center = model.kpi_mean / model.kpi_sd;
@@ -921,22 +963,16 @@ fn expected_outcome(
         .map(|(y, w)| w * (y + center))
         .sum();
     let channels = (0..model.media.len()).filter(|m| includes(*m));
-    fixed + channels.map(|m| path(model, theta, m, weights).outcome(Scenario::default())).sum::<f64>()
+    let outcome = |m| path(model, theta, m, weights, effects_of).outcome(Scenario::default());
+    fixed + channels.map(outcome).sum::<f64>()
 }
 
-/// Weights of the input of an adstock, given those of its output times `coefficients` by geo.
-fn pull_through_adstock(
-    weights: &[f64],
-    n_times: usize,
-    n_media_times: usize,
-    decay: &[f64],
-    coefficients: &[f64],
-) -> Vec<f64> {
-    let mut out = vec![0.0; coefficients.len() * n_media_times];
+/// Weights of the input of an adstock, given those of its output.
+fn pull_through_adstock(weights: &[f64], n_times: usize, n_media_times: usize, decay: &[f64]) -> Vec<f64> {
+    let mut out = vec![0.0; weights.len() / n_times * n_media_times];
     let (no_media, mut unused) = (vec![0.0; n_media_times], vec![0.0; decay.len()]);
-    for ((out, weights), c) in out.chunks_mut(n_media_times).zip(weights.chunks(n_times)).zip(coefficients) {
-        let scaled: Vec<f64> = weights.iter().map(|w| w * c).collect();
-        adstock_back(&no_media, decay, &scaled, &mut unused, Some(out));
+    for (out, weights) in out.chunks_mut(n_media_times).zip(weights.chunks(n_times)) {
+        adstock_back(&no_media, decay, weights, &mut unused, Some(out));
     }
     out
 }
@@ -976,16 +1012,16 @@ enum Path {
     },
 }
 
-fn path(model: &Model, theta: &[f64], m: usize, weights: &[f64]) -> Path {
+/// `effects_of` is as in [`Analyzer`].
+fn path(model: &Model, theta: &[f64], m: usize, weights: &[f64], effects_of: Option<usize>) -> Path {
     let pass = model.channel_forward(m, theta);
-    let n_times = model.n_times;
+    let beta = model.coefficients(m, &pass.beta, effects_of);
+    let w: Vec<f64> = weights.iter().zip(beta).map(|(w, beta)| w * beta).collect();
     // The input of the last step that is not linear, and its weights.
     let (x, w) = if model.hill_first(m) {
         let (decay, _) = model.decay_weights(m, theta, model.n_media_times);
-        let w = pull_through_adstock(weights, n_times, model.n_media_times, &decay, &pass.beta);
-        (&model.media[m], w)
+        (&model.media[m], pull_through_adstock(&w, model.n_times, model.n_media_times, &decay))
     } else {
-        let w = weights.iter().enumerate().map(|(i, w)| w * pass.beta[i / n_times]).collect();
         (&pass.transformed.intermediate, w)
     };
     if let Some(frequency) = model.frequency(m) {
