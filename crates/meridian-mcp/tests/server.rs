@@ -540,8 +540,13 @@ fn reports_on_awkward_data() {
             let report = server.ok("create_report", args);
             assert!(!html(&report).contains("学習から外したデータでのずれ"));
         } else {
-            let args = json!({ "model_id": model_id, "geos": ["g0", "g2"], "optimize": {} });
-            assert!(html(&server.ok("create_report", args)).contains("3地域のうち2地域（g0、g2）"));
+            assert!(!html(&report).contains("対象は20"));
+            let period = json!({ "start": dates[30], "end": dates[50] });
+            let args =
+                json!({ "model_id": model_id, "geos": ["g0", "g2"], "optimize": { "period": period } });
+            let report = html(&server.ok("create_report", args));
+            assert!(report.contains("3地域のうち2地域（g0、g2）"));
+            assert!(report.contains("対象は2021年8月23日〜2022年1月10日。"));
             for (geos, n_channels) in [(json!(["g0"]), 0), (json!(["g0", "g1"]), 1)] {
                 let args = json!({ "model_id": model_id, "geos": geos, "kind": "frequency" });
                 let frequency = server.ok("get_results", args);

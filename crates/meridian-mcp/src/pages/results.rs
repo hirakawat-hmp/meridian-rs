@@ -179,6 +179,19 @@ struct Asked {
     /// How far each channel may fall and rise.
     max_change: Vec<(f64, f64)>,
     changing_effect: ChangingEffect,
+    /// The first and the last one.
+    dates: [String; 2],
+}
+
+impl Asked {
+    /// The period, if it is not that of the report.
+    fn period(&self, w: &Words) -> String {
+        let [first, last] = &self.dates;
+        if w.dates.first() == Some(first) && w.dates.last() == Some(last) {
+            return String::new();
+        }
+        format!("対象は{}〜{}。", date(first), date(last))
+    }
 }
 
 #[derive(Deserialize)]
@@ -448,12 +461,13 @@ fn findings(paid: &[Paid], d: &Data, w: &Words) -> Vec<(String, String)> {
             }
         }
     }
-    if let Some(budget) = &d.optimization
+    if let (Some(budget), Some(asked)) = (&d.optimization, &d.optimize)
         && let (Some(before), Some(after)) = (budget.before.last(), budget.after.last())
     {
         let gain = after.incremental_outcome.mean - before.incremental_outcome.mean;
         if gain > 0.0 {
-            let body = format!("広告費{}の場合。「予算配分」のページに載せた。", w.money(after.spend));
+            let (spend, period) = (w.money(after.spend), asked.period(w));
+            let body = format!("広告費{spend}の場合。{period}「予算配分」のページに載せた。");
             out.push((format!("配分を変えると約{}増える見込み", w.amount(gain)), body));
         }
     }
@@ -1407,7 +1421,7 @@ fn optimization(b: &Budget, asked: &Asked, changes: bool, w: &Words, out: &mut V
     } else {
         ""
     };
-    let lead = format!("{goal}{caution}");
+    let lead = format!("{}{goal}{caution}", asked.period(w));
     let n = from.len();
     let range = |i: usize| {
         let (down, up) = asked.max_change.get(i).copied().unwrap_or_default();

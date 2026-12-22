@@ -308,6 +308,12 @@ fn collect(store: &Store, args: CreateReport) -> Result<Value> {
         let falls = options.max_decrease.iter().flatten();
         let change: Vec<_> = falls.zip(options.max_increase.iter().flatten()).collect();
         out["optimize"]["max_change"] = json!(change);
+        let (start, end) = (&options.scope.start, &options.scope.end);
+        let within =
+            |t: &&String| start.as_ref().is_none_or(|s| *t >= s) && end.as_ref().is_none_or(|e| *t <= e);
+        let mut dates = fitted.model.data.times.iter().filter(within);
+        let first = dates.next();
+        out["optimize"]["dates"] = json!([first, dates.next_back().or(first)]);
         out["optimization"] = to_json(&optimize(&analyzer, &options)?);
     }
     shorten(&mut out);
