@@ -1,6 +1,6 @@
 //! Checks analysis and optimization against Meridian 2.3.0. See `reference/analysis.py`.
 
-use meridian::analysis::{Analyzer, PaidMetrics, Scenario, Scope, Stat};
+use meridian::analysis::{Analyzer, OrganicMetrics, PaidMetrics, Scenario, Scope, Stat};
 use meridian::health::{Check, Status, review};
 use meridian::model::{MediaEffects, Model, ModelSpec};
 use meridian::optimize::{Goal, Options, optimize};
@@ -10,7 +10,7 @@ use meridian::transform::{Decay, Knots};
 use serde_json::Value;
 
 mod sample_data;
-use sample_data::{load, load_frequency, load_funnel};
+use sample_data::{load, load_frequency, load_funnel, load_treatments, set_treatment_options};
 
 const MEDIATOR: &str = "BrandedGQV_control";
 
@@ -80,15 +80,18 @@ fn check_analysis(name: &str, a: &Analyzer, scope: &Scope, expected: &Value) {
     number("pct_of_impressions", &|p| p.pct_of_impressions);
     number("cpm", &|p| p.cpm);
 
-    if let Some(expected) = expected.get("organic") {
-        let organic = a.organic_metrics(scope).unwrap();
-        let outcome = list(organic.iter().map(|o| o.incremental_outcome));
-        check("organic outcome", &outcome, &expected["incremental_outcome"]);
-        let share = list(organic.iter().map(|o| o.pct_of_contribution));
-        check("organic share", &share, &expected["pct_of_contribution"]);
-        let effectiveness = list(organic.iter().map(|o| o.effectiveness));
-        check("organic effectiveness", &effectiveness, &expected["effectiveness"]);
-    }
+    let unpaid = |key: &str, ours: Vec<OrganicMetrics>| {
+        let Some(expected) = expected.get(key) else { return assert!(ours.is_empty()) };
+        for (what, stat) in [
+            ("incremental_outcome", (|o| o.incremental_outcome) as fn(&OrganicMetrics) -> Stat),
+            ("pct_of_contribution", |o| o.pct_of_contribution),
+            ("effectiveness", |o| o.effectiveness),
+        ] {
+            check(&format!("{name} {key} {what}"), &list(ours.iter().map(stat)), &expected[what]);
+        }
+    };
+    unpaid("organic", a.organic_metrics(scope).unwrap());
+    unpaid("treatments", a.treatment_metrics(scope).unwrap());
 
     let baseline = a.baseline(scope).unwrap();
     check("baseline", &list([baseline.outcome]), &expected["baseline"]["baseline_outcome"]);
@@ -251,6 +254,20 @@ fn single_model_matches_meridian() {
     spec.priors.roi_m = Some([-3.0, 0.2, 3.0, 0.2].map(prior).into());
     let model = Model::new(&load(true, true, 5), &spec).unwrap();
     check_health(&Analyzer::new(&model, &draws).unwrap(), &expected["health"]);
+}
+
+#[test]
+fn treatments_match_meridian() {
+    let expected = &reference()["treatments"];
+    let mut spec = ModelSpec { knots: Knots::Count(10), ..Default::default() };
+    set_treatment_options(&mut spec);
+    let model = Model::new(&load_treatments(true, 5, 2), &spec).unwrap();
+    let draws = chains(&model, &expected["draws"][0]);
+    let date = |i: usize| expected["times"][i].as_str().map(String::from);
+    let geos = Some(vec!["Geo3".into(), "Geo17".into()]);
+    let scope = Scope { geos, start: date(0), end: date(1), ..Default::default() };
+    let a = Analyzer::new(&model, &draws).unwrap();
+    check_analysis("treatments", &a, &scope, expected);
 }
 
 #[test]

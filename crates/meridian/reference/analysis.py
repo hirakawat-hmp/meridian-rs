@@ -65,6 +65,9 @@ def draws(mmm):
   if ctx.n_controls:
     out |= {k: p[k] for k in ["gamma_c", "xi_c"]}
     out["gamma_gc_dev"] = (p["gamma_gc"] - p["gamma_c"][:, :, None]) / p["xi_c"][:, :, None]
+  if ctx.n_non_media_channels:
+    out |= {k: p[k] for k in ["contribution_n", "xi_n"]}
+    out["gamma_gn_dev"] = (p["gamma_gn"] - p["gamma_n"][:, :, None]) / p["xi_n"][:, :, None]
   out = density.merge_frequency(out, {})
   return [[{k: v[c, d].T.ravel().tolist() for k, v in out.items()} for d in range(3)] for c in range(2)]
 
@@ -84,10 +87,12 @@ def analyze(a, targets, **scope):
       "spend": {k: paid[k].values.tolist() for k in ["spend", "pct_of_spend", "impressions", "pct_of_impressions", "cpm"]},
       "baseline": stats(a.baseline_summary_metrics(**scope), ["baseline_outcome", "pct_of_contribution"]),
   }
-  if a.model_context.n_organic_media_channels:
-    n_paid = a.model_context.n_media_channels + a.model_context.n_rf_channels
-    organic = stats(a.summary_metrics(include_non_paid_channels=True, **scope), effects)
-    out["organic"] = {k: v[n_paid:-1] for k, v in organic.items()}
+  n_paid = a.model_context.n_media_channels + a.model_context.n_rf_channels
+  n_organic = n_paid + a.model_context.n_organic_media_channels
+  if n_organic > n_paid or a.model_context.n_non_media_channels:
+    unpaid = stats(a.summary_metrics(include_non_paid_channels=True, **scope), effects)
+    out["organic"] = {k: v[n_paid:n_organic] for k, v in unpaid.items()}
+    out["treatments"] = {k: v[n_organic:-1] for k, v in unpaid.items()}
   no_level = {k: v for k, v in scope.items() if k != "confidence_level"}
   out["negative_baseline"] = float(a.negative_baseline_probability(**no_level))
   curves = a.response_curves(spend_multipliers=[0.0, 0.5, 1.7], **scope)
@@ -205,6 +210,9 @@ if __name__ == "__main__":
           adstock_decay_spec={"Channel1": "binomial", "Channel3": "binomial"},
       ),
       seed=3)
+  treatments = fit(
+      density.load_data(geo=True, media_only_dates=5, n_treatments=2),
+      spec.ModelSpec(knots=10, **density.TREATMENT_OPTIONS), seed=5)
   times = [str(t) for t in single.input_data.time.values][20:60]
   frequency = fit(density.load_frequency(organic=False), spec.ModelSpec(knots=10), seed=4)
   frequency_analyzer = analyzer.Analyzer(meridian=frequency)
@@ -228,6 +236,12 @@ if __name__ == "__main__":
           "health": health(single, backend.tfd.LogNormal(np.array([-3.0, 0.2, 3.0, 0.2]), np.float64(0.3))),
           **analyze(analyzer.Analyzer(meridian=single), (3.0, 1.5), selected_geos=["Geo3", "Geo17"],
                     selected_times=times, confidence_level=0.8),
+      },
+      "treatments": {
+          "draws": [draws(treatments)],
+          "times": [times[0], times[-1]],
+          **analyze(analyzer.Analyzer(meridian=treatments), (3.0, 1.5), selected_geos=["Geo3", "Geo17"],
+                    selected_times=times),
       },
   }
   (density.DATA / "analysis.json").write_text(json.dumps(out).replace("NaN", "null"))

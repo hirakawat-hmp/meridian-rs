@@ -24,6 +24,8 @@ pub struct InputData {
     pub controls: Vec<Series>,
     pub channels: Vec<Channel>,
     pub organic_media: Vec<OrganicChannel>,
+    /// What the advertiser does besides media, such as price or promotions.
+    pub non_media_treatments: Vec<Series>,
 }
 
 #[derive(Debug, Clone)]
@@ -88,6 +90,10 @@ pub struct Columns {
     pub channels: Vec<ChannelColumns>,
     #[serde(default)]
     pub organic_media: Vec<OrganicColumns>,
+    /// What the advertiser does besides media, such as price or promotions. Their effect is
+    /// linear and without lag.
+    #[serde(default)]
+    pub non_media_treatments: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -124,10 +130,10 @@ impl InputData {
             KpiType::Revenue => None,
             KpiType::NonRevenue => columns.revenue_per_kpi.as_deref(),
         };
-        // Numeric columns: KPI, revenue per KPI, controls and spend, then population and media.
+        // Numeric columns: KPI, revenue per KPI, controls, treatments and spend, then population and media.
         let mut names = vec![columns.kpi.as_str()];
         names.extend(revenue_name);
-        names.extend(columns.controls.iter().map(String::as_str));
+        names.extend(columns.controls.iter().chain(&columns.non_media_treatments).map(String::as_str));
         names.extend(columns.channels.iter().map(|c| c.spend.as_str()));
         let n_non_media = names.len();
         names.extend(columns.population.as_deref());
@@ -200,11 +206,14 @@ impl InputData {
             KpiType::Revenue => Some(vec![1.0; kpi.len()]),
             KpiType::NonRevenue => revenue_name.map(|_| series(next(), &times)).transpose()?,
         };
-        let controls = columns
-            .controls
-            .iter()
-            .map(|name| Ok(Series { name: name.clone(), values: series(next(), &times)? }))
-            .collect::<Result<Vec<_>>>()?;
+        let mut named = |names: &[String]| {
+            names
+                .iter()
+                .map(|name| Ok(Series { name: name.clone(), values: series(next(), &times)? }))
+                .collect::<Result<Vec<_>>>()
+        };
+        let controls = named(&columns.controls)?;
+        let non_media_treatments = named(&columns.non_media_treatments)?;
         let spend = columns.channels.iter().map(|_| series(next(), &times)).collect::<Result<Vec<_>>>()?;
         // Meridian averages the population of each geo over time, without empty values.
         let population =
@@ -250,6 +259,7 @@ impl InputData {
             controls,
             channels,
             organic_media,
+            non_media_treatments,
         };
         data.validate()?;
         Ok(data)
@@ -288,6 +298,9 @@ impl InputData {
             });
             (total, frequency)
         };
+        let series = |all: &[Series]| {
+            all.iter().map(|c| Series { name: c.name.clone(), values: sum(&c.values) }).collect()
+        };
         let kpi = sum(&self.kpi);
         InputData {
             geos: vec!["national_geo".into()],
@@ -299,11 +312,8 @@ impl InputData {
             }),
             kpi,
             population: vec![1.0],
-            controls: self
-                .controls
-                .iter()
-                .map(|c| Series { name: c.name.clone(), values: sum(&c.values) })
-                .collect(),
+            controls: series(&self.controls),
+            non_media_treatments: series(&self.non_media_treatments),
             channels: self
                 .channels
                 .iter()
@@ -344,7 +354,13 @@ impl InputData {
         for (what, names) in [
             ("geo", self.geos.iter().map(String::as_str).collect::<Vec<_>>()),
             ("control", self.controls.iter().map(|c| c.name.as_str()).collect()),
-            ("channel", self.channel_names()),
+            (
+                "channel and treatment",
+                self.media()
+                    .map(|m| m.name)
+                    .chain(self.non_media_treatments.iter().map(|t| t.name.as_str()))
+                    .collect(),
+            ),
         ] {
             if names.iter().collect::<BTreeSet<_>>().len() != names.len() {
                 return Err(format!("{what} names must be unique").into());
@@ -374,6 +390,9 @@ impl InputData {
         }
         for c in &self.controls {
             check(&format!("control `{}`", c.name), &c.values, n, f64::NEG_INFINITY)?;
+        }
+        for t in &self.non_media_treatments {
+            check(&format!("treatment `{}`", t.name), &t.values, n, f64::NEG_INFINITY)?;
         }
         for Media { name, units, frequency } in self.media() {
             check(&format!("media of `{name}`"), units, n_media, 0.0)?;
@@ -466,6 +485,7 @@ mod tests {
                 spend: "tv_spend".into(),
             }],
             organic_media: vec![],
+            non_media_treatments: vec![],
         }
     }
 

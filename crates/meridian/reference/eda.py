@@ -96,6 +96,10 @@ if __name__ == "__main__":
       "frequency": evaluate(density.load_frequency(organic=False), spec.ModelSpec(knots=10)),
       "organic_frequency": evaluate(density.load_frequency(organic=True), spec.ModelSpec()),
       "broken": evaluate(broken(), spec.ModelSpec(population_scaled_controls=[density.CONTROLS[1]])),
+      "national_treatment": evaluate(density.load_data(geo=False, n_treatments=1), spec.ModelSpec()),
+      "treatments": evaluate(
+          density.load_data(geo=True, media_only_dates=5, n_treatments=2),
+          spec.ModelSpec(**density.TREATMENT_OPTIONS)),
   }
   # Meridian names an organic channel after its column.
   text = json.dumps(cases, allow_nan=False).replace("Channel2_impression", "Channel2")

@@ -21,7 +21,8 @@ called by.
   ],
   "organic_media": [
     { "name": "Newsletter", "media": "Newsletter_sends" }
-  ]
+  ],
+  "non_media_treatments": ["discount_rate"]
 }
 ```
 
@@ -33,8 +34,9 @@ called by.
 | `controls` | Things that the advertiser does not control and that move both the KPI and the spend, such as search demand. May be negative. |
 | `channels` | Paid media. `media` is impressions, clicks or the like. |
 | `frequency` | Average number of times that a person saw the ad. `media` is then the reach. |
+| `non_media_treatments` | What the advertiser does besides media and can change, such as price or promotions. May be negative. Their contribution is reported. |
 | `organic_media` | Media without spend. A full-funnel brand metric goes here. |
 
-Non-media treatments, such as price or promotions, have no field. Tell the user,
-and either leave them out or, if the user agrees, use them as controls. As a
-control, their own contribution is not reported.
+A treatment is something the advertiser decides, a control is not. The effect of a
+treatment is linear and without lag, and has no ROI. In a full-funnel model, only
+the model of the KPI has treatments.
