@@ -46,9 +46,14 @@ above:
 1.  Write a short script that reads the original and writes a new CSV. Leave the
     original as it is.
 2.  Name the new file `meridian-<what it is>.csv` and put it in the project.
-3.  If you run in the cloud or in a sandbox, that file is not on the user's
-    computer. Give it to the user to save in the downloads folder, where files
-    whose name starts with `meridian-` can be read. Then call `find_csv`.
+3.  If your code runs in the cloud or in a sandbox, as in a chat in Claude
+    Desktop, it sees no files on the user's computer.
+    *   Ask the user to attach the original to the chat. Say first that this
+        sends the whole file to Claude. If they do not want that, tell them what
+        to change in the file themselves.
+    *   Give the new file to the user to save in the downloads folder, where
+        files whose name starts with `meridian-` can be read. Then call
+        `find_csv`.
 4.  Compare the totals of the KPI and of each spend column with the original, and
     tell the user what you changed.
 

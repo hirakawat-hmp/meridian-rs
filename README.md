@@ -17,8 +17,9 @@ Claudeに頼むだけで、CSVの確認、学習、予算の最適化、レポ�
 ## できること
 
 - **データの確認**: CSVの列の対応、外れ値、相関などを学習の前に調べる
-- **学習**: 全国・地域別、リーチと頻度、オーガニックメディア、フルファネルのモデルに対応する
-- **予算の最適化**: 総額を固定した配分と、目標ROIからの逆算
+- **学習**: 全国・地域別、リーチと頻度、オーガニックメディア、値引きや価格などの施策、フルファネルのモデルに対応する。広告の効果が途中の日付から変わるモデルや、一部のデータを外して精度を確かめる学習もできる
+- **事前の知識の反映**: 地域実験やリフトテストの結果を、ROIの想定に変えて学習に使う
+- **予算の最適化**: 総額を固定した配分と、目標ROIからの逆算。将来の計画の予測、一部の地域だけの配分、国別など複数のモデルで共有する予算にも対応する
 - **レポート**: ネットにつながらなくても開けるHTMLと、文字や図形を編集できるPowerPointを、同じ内容で作る
 - **管理画面**: 学習の進み具合を見て、広告費をスライダーで動かして見込みを比べる
 
@@ -38,12 +39,21 @@ Claudeに頼むだけで、CSVの確認、学習、予算の最適化、レポ�
 
 ## はじめかた
 
-[Releases](https://github.com/hirakawat-hmp/meridian-rs/releases/latest) から、使うものを1つダウンロードします。どちらもMac(Apple SiliconとIntel)とWindowsに対応します。
+[Releases](https://github.com/hirakawat-hmp/meridian-rs/releases/latest) から、使う場所に合うものをダウンロードします。どれもMac(Apple SiliconとIntel)とWindowsに対応します。
 
 | 使う場所 | ファイル | 入れ方 |
 |---|---|---|
 | Claude Desktopのチャット | `meridian-mcp.mcpb` | 設定の「拡張機能」→「詳細設定」→「拡張機能をインストール…」 |
 | Claude Code | `meridian-mcp-plugin.zip` | `claude --plugin-dir meridian-mcp-plugin.zip`。分析の進め方をまとめたスキルも入る |
+
+Claude Desktopでは、次の4つのスキルも入れると、分析の進め方や結果の読み方までClaudeが案内します。
+
+- `meridian-model-building.zip`: データの準備から学習まで
+- `meridian-result-visualization.zip`: 結果の説明とレポート
+- `meridian-budget-optimization.zip`: 予算の配分
+- `meridian-doc-consultant.zip`: 本家の資料にもとづく質問への回答
+
+サイドバーの「Plugins」→「Add」→「Upload plugin」から、ZIPのまま1つずつアップロードします。サイドバーが「Customize」の場合は、「Customize」→「Skills」→「+」→「+ Create skill」→「Upload a skill」です。設定の「Capabilities」で、コードの実行とファイルの作成を有効にしておく必要があります([公式の手順](https://support.claude.com/en/articles/12512180-use-skills-in-claude))。
 
 入れたら、Claudeに「管理画面を開いて」「このCSVで広告の効果を分析して」のように頼みます。
 
@@ -53,10 +63,22 @@ Claudeに頼むだけで、CSVの確認、学習、予算の最適化、レポ�
 ## 本家との一致と速さ
 
 - 対数密度、勾配、分析、最適化、EDAの結果を、本家2.3.0の出力と自動テストで照合しています
-- 学習後のROIなどの分布も、全国と地域別のサンプルデータで本家と比べ、乱数によるずれの範囲に収まることを確かめました
-- 20地域×156週、有料4チャネルのサンプルデータの学習は32.1秒でした。同じMacで、本家は459.9秒でした
+- 学習後のROIの平均も、本家のサンプルデータ8種類で比べました。差は最大約1%で、乱数によるずれの範囲です
+- 学習の速さは、20地域×156週の地域別モデルで本家の81〜178倍、8種類の全体では13〜178倍でした。データとCPUによって変わります
+- 学習中の最大メモリは9〜80MBで、本家は1.5〜2.0GBでした
 
-<sub>Mac(M1 Pro)のCPUで、どちらも4チェーン、保存は1チェーン1,000回。準備の計算は、本家が1,500回、こちらが1,000回と、本家のほうが500回多い設定です。1回ずつ別の時に測った値なので、目安です。</sub>
+| サンプルデータ | こちら | 本家 | 倍率 |
+|---|---:|---:|---:|
+| 全国 | 0.7秒 | 33秒 | 41〜56倍 |
+| 全国、リーチと頻度 | 1.1秒 | 45秒 | 42〜44倍 |
+| 全国、オーガニックメディア | 1.8秒 | 70秒 | 37〜41倍 |
+| 地域別 | 17秒 | 32分 | 81〜178倍 |
+| 地域別、リーチと頻度 | 19秒 | 14分 | 35〜46倍 |
+| 地域別、オーガニックメディア | 85秒 | 25分 | 13〜18倍 |
+| 地域別、検索量が統制変数 | 21秒 | 25分 | 63〜74倍 |
+| 地域別、フルファネル | 30秒 | 41分 | 63〜96倍 |
+
+<sub>[GitHub Actionsの標準のLinux環境](https://github.com/hirakawat-hmp/meridian-rs/actions/runs/51074003852)(4スレッド)で、乱数を変えて3回ずつ測りました。時間とメモリは中央値、倍率は3回の幅です。どちらもCPUだけを使い、4チェーン、準備1,000回、保存4,000回、倍精度です。GPUで動かした本家とは比べていません。本家は2.3.0(JAX 0.12.2)で、時間にはJAXのコンパイルを、メモリにはPythonとJAXの読み込みを含みます。検索量を統制変数にしたモデルとフルファネルでは、1回の学習から得られる実質的なサンプル数(最小ESS)が、本家の5〜7割と少なめです。[変更前の版も含めた計測](https://github.com/hirakawat-hmp/meridian-rs/actions/runs/51037238365)もあります。</sub>
 
 本家の機能のうち、保存形式の読み書きなど、Python環境向けのものには対応しません。一覧は [UPSTREAM.md](UPSTREAM.md) にあります。
 
@@ -96,6 +118,7 @@ claude --plugin-dir target/dist/meridian-mcp-plugin.zip
 
 - `target/dist/meridian-mcp-plugin.zip`: Claude Code用。スキルとMCPサーバーの両方が入る。上の `claude mcp add` は不要
 - `target/dist/meridian-mcp.mcpb`: Claude Desktopのチャット用。MCPサーバーだけが入る。プラグインのアップロード画面では選べないので、設定の「拡張機能」→「詳細設定」→「拡張機能をインストール…」から入れる。Macで、管理画面を開くところまで確認済み(学習とレポートは未確認)
+- `target/dist/meridian-<スキル名>.zip`: Claude Desktopにアップロードするスキル。4つある。中身はプラグインのスキルと同じ
 - 手元で作ると、そのPCのOSとCPU用になる。`package.sh` に渡すフォルダに `meridian-mcp` と `meridian-mcp.exe` の両方を置くと、1つでMacとWindowsの両方に対応する
 - `v` で始まるタグをプッシュすると、GitHub ActionsがMac(Apple SiliconとIntel)とWindowsのビルドをまとめてReleasesに載せる(`release.yml`)。Actionsの画面から手動で動かすと、Releasesには載せず、ビルドとまとめるところまでを確かめる
 
@@ -108,7 +131,8 @@ claude --plugin-dir target/dist/meridian-mcp-plugin.zip
 - `analysis`: 貢献度、ROI、限界ROI、CPIK、ベースライン、反応曲線、最適頻度
 - `eda`: 学習前のデータの確認(相関、VIF、ばらつきと外れ値、費用と媒体量の矛盾、地域・時間との共線性、人口との相関、事前分布から見た負のベースラインの確率)
 - `health`: 学習後のモデルの確認(R-hat、負のベースライン、事後予測、当てはまり、ROIの妥当性など)と、本家と同じ健全性スコア
-- `optimize`: 予算最適化(固定予算、目標ROI、目標限界ROI)。頻度のあるチャネルは最適頻度に移す
+- `optimize`: 予算最適化(固定予算、目標ROI、目標限界ROI、複数のモデル)。頻度のあるチャネルは最適頻度に移す
+- `plan` / `calibration`: 将来の計画の読み込みと、実験の結果からのROIの事前分布
 - フルファネル: `Analyzer::with_mediator` で指名検索などの中間指標のモデルをつなぐと、上の分析と最適化に間接効果が加わる。`roi_decomposition` と `adstock_decay` で間接効果とそれ以外に分けられる
 
 ```sh
