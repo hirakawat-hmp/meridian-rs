@@ -15,7 +15,9 @@ use crate::tools::{CreateReport, ResultKind, eda, options, results, shorten, to_
 pub const TEMPLATE: &str = include_str!("report.html");
 const PLACEHOLDER: &str = "{{MERIDIAN_DATA}}";
 
-/// Before everything else, so that no template can load or send anything.
+/// Before everything else, so that a template cannot load files, or send data by request or
+/// form. A script can still open another page with data in its address, so a template must
+/// come from someone the user trusts.
 const HEAD: &str = "<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" \
 content=\"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; \
 form-action 'none'; base-uri 'none'\">\n";

@@ -262,7 +262,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Writes a report of a model as one HTML file that works offline, and returns its path. For another look, copy reports/template.html from the Meridian folder into the project, change it, and pass it as template_path"
+        description = "Writes a report of a model as one HTML file that works offline, and returns its path. For another look, copy reports/template.html from the Meridian folder into the project, change it, and pass it as template_path. Its scripts can read the results, so never use a template from someone the user does not trust"
     )]
     fn create_report(&self, Parameters(args): Parameters<CreateReport>) -> CallToolResult {
         answer(|store| report::create(store, args))
