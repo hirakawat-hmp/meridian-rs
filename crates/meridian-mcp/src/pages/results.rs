@@ -646,6 +646,12 @@ fn check_row(c: &Check, has_holdout: bool, w: &Words) -> Vec<String> {
         "high_variance" => {
             ("ROIの幅", String::new(), "広すぎない", "広告費の大きいチャネルの幅が、広すぎないか")
         }
+        "potential_bias" if c.channels.is_empty() => (
+            "偏りの恐れ",
+            "外部要因が1つもない".into(),
+            "要因が入っている",
+            "需要などの要因が抜けると、ROIが偏ることがある",
+        ),
         "potential_bias" => {
             ("偏りの恐れ", String::new(), "要因が入っている", "配信量と動きの似た外部要因が、モデルにあるか")
         }
