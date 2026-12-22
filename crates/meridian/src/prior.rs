@@ -1,0 +1,119 @@
+//! Prior distributions and the map from the sampler's unbounded space.
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Prior {
+    /// A constant. The parameter is not sampled.
+    Fixed(f64),
+    Normal {
+        mean: f64,
+        sd: f64,
+    },
+    HalfNormal {
+        sd: f64,
+    },
+    /// `mu` and `sigma` are the mean and standard deviation of the logarithm.
+    LogNormal {
+        mu: f64,
+        sigma: f64,
+    },
+    Uniform {
+        low: f64,
+        high: f64,
+    },
+    TruncatedNormal {
+        mean: f64,
+        sd: f64,
+        low: f64,
+        high: f64,
+    },
+}
+
+impl Prior {
+    pub(crate) fn is_valid(self) -> bool {
+        match self {
+            Prior::Fixed(v) => v.is_finite(),
+            Prior::Normal { mean, sd } => mean.is_finite() && sd.is_finite() && sd > 0.0,
+            Prior::HalfNormal { sd } => sd.is_finite() && sd > 0.0,
+            Prior::LogNormal { mu, sigma } => mu.is_finite() && sigma.is_finite() && sigma > 0.0,
+            Prior::Uniform { low, high } => low.is_finite() && high.is_finite() && low < high,
+            Prior::TruncatedNormal { mean, sd, low, high } => {
+                mean.is_finite()
+                    && sd.is_finite()
+                    && sd > 0.0
+                    && low.is_finite()
+                    && high.is_finite()
+                    && low < high
+            }
+        }
+    }
+
+    pub(crate) fn support(self) -> (f64, f64) {
+        match self {
+            Prior::Fixed(v) => (v, v),
+            Prior::Normal { .. } => (f64::NEG_INFINITY, f64::INFINITY),
+            Prior::HalfNormal { .. } | Prior::LogNormal { .. } => (0.0, f64::INFINITY),
+            Prior::Uniform { low, high } | Prior::TruncatedNormal { low, high, .. } => (low, high),
+        }
+    }
+
+    /// Log density at `x` without its constant, and the derivative.
+    pub(crate) fn log_density(self, x: f64) -> (f64, f64) {
+        let normal = |x: f64, mean: f64, sd: f64| {
+            let z = (x - mean) / sd;
+            (-0.5 * z * z, -z / sd)
+        };
+        match self {
+            Prior::Fixed(_) | Prior::Uniform { .. } => (0.0, 0.0),
+            Prior::Normal { mean, sd } | Prior::TruncatedNormal { mean, sd, .. } => normal(x, mean, sd),
+            Prior::HalfNormal { sd } => normal(x, 0.0, sd),
+            Prior::LogNormal { mu, sigma } => {
+                let (lp, d) = normal(x.ln(), mu, sigma);
+                (lp - x.ln(), (d - 1.0) / x)
+            }
+        }
+    }
+
+    /// Maps unbounded `q` into the support. Returns `(x, dx/dq, ln dx/dq, d(ln dx/dq)/dq)`.
+    pub(crate) fn constrain(self, q: f64) -> (f64, f64, f64, f64) {
+        match self.support() {
+            (low, high) if low.is_finite() && high.is_finite() => {
+                let p = 1.0 / (1.0 + (-q).exp());
+                // ln p(1-p), written to stay finite when p rounds to 0 or 1.
+                let ln_pq = -q.abs() - 2.0 * (-q.abs()).exp().ln_1p();
+                let width = high - low;
+                (low + width * p, width * ln_pq.exp(), width.ln() + ln_pq, 1.0 - 2.0 * p)
+            }
+            (low, _) if low.is_finite() => (low + q.exp(), q.exp(), q, 1.0),
+            _ => (q, 1.0, 0.0, 0.0),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn derivatives_match_finite_differences() {
+        let priors = [
+            Prior::Normal { mean: 1.0, sd: 2.0 },
+            Prior::HalfNormal { sd: 5.0 },
+            Prior::LogNormal { mu: 0.2, sigma: 0.9 },
+            Prior::Uniform { low: 0.0, high: 1.0 },
+            Prior::TruncatedNormal { mean: 0.8, sd: 0.8, low: 0.1, high: 10.0 },
+        ];
+        let h = 1e-6;
+        for p in priors {
+            for q in [-3.0, -0.5, 0.0, 1.2] {
+                let (x, dx, ln_dx, d_ln_dx) = p.constrain(q);
+                let (up, _, ln_up, _) = p.constrain(q + h);
+                let (down, _, ln_down, _) = p.constrain(q - h);
+                let slope = (p.log_density(x + h).0 - p.log_density(x - h).0) / (2.0 * h);
+                assert!(((up - down) / (2.0 * h) - dx).abs() < 1e-6 * (1.0 + dx), "{p:?}");
+                assert!((dx.ln() - ln_dx).abs() < 1e-9, "{p:?}");
+                assert!(((ln_up - ln_down) / (2.0 * h) - d_ln_dx).abs() < 1e-6, "{p:?}");
+                assert!((slope - p.log_density(x).1).abs() < 1e-3, "{p:?}");
+            }
+        }
+    }
+}

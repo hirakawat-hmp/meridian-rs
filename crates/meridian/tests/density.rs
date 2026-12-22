@@ -1,0 +1,104 @@
+//! Checks log densities and gradients against Meridian 2.3.0. See `reference/density.py`.
+
+use meridian::model::{MediaEffects, Model, ModelSpec};
+use meridian::prior::Prior;
+use meridian::transform::{Decay, Knots};
+use serde_json::Value;
+
+mod sample_data;
+use sample_data::{CONTROLS, load};
+
+fn case(name: &str) -> Model {
+    let mut spec = ModelSpec { knots: Knots::Count(10), ..Default::default() };
+    let sampled_slope = vec![Prior::LogNormal { mu: 0.2, sigma: 0.4 }];
+    let mut data = (true, true, 0);
+    match name {
+        "national" => (data.0, spec.knots) = (false, Knots::Default),
+        "geo" => spec.knots = Knots::Default,
+        "geo_normal_effects" => {
+            spec.media_effects = MediaEffects::Normal;
+            spec.knots = Knots::At(vec![3, 40, 90, 150]);
+        }
+        "geo_no_revenue" => data.1 = false,
+        "geo_options" => {
+            data.2 = 5;
+            spec.priors.slope_m = sampled_slope;
+            spec.hill_before_adstock = true;
+            spec.max_lag = 12;
+            spec.unique_sigma_for_each_geo = true;
+            spec.baseline_geo = Some("Geo7".into());
+            spec.adstock_decay = vec![Decay::Geometric, Decay::Binomial, Decay::Geometric, Decay::Binomial];
+            spec.population_scaled_controls = vec![CONTROLS[1].into()];
+        }
+        "geo_sampled_slope" => spec.priors.slope_m = sampled_slope,
+        _ => panic!("unknown case {name}"),
+    }
+    Model::new(&load(data.0, data.1, data.2), &spec).unwrap()
+}
+
+fn numbers(v: &Value) -> Vec<f64> {
+    v.as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect()
+}
+
+#[test]
+fn density_and_gradient_match_meridian() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/density.json");
+    let cases: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    for (name, points) in cases.as_object().unwrap() {
+        let model = case(name);
+        let mut offset = None;
+        for point in points.as_array().unwrap() {
+            // Starts with the fixed parameters in place.
+            let mut theta = model.constrain(&vec![0.0; model.dim()]);
+            let parameters = point["theta"].as_object().unwrap();
+            let sampled: usize = parameters.values().map(|v| v.as_array().unwrap().len()).sum();
+            assert_eq!(sampled, model.dim(), "{name}");
+            for (parameter, values) in parameters {
+                theta[model.range(parameter).unwrap()].copy_from_slice(&numbers(values));
+            }
+            let mut grad = vec![0.0; model.n_params()];
+            let lp = model.log_posterior(&theta, &mut grad);
+
+            // The densities differ by a constant, the same at every point.
+            let reference = point["log_density"].as_f64().unwrap();
+            let offset = *offset.get_or_insert(reference - lp);
+            let error = (reference - lp - offset).abs() / reference.abs();
+            assert!(error < 1e-9, "{name}: log density is off by {error:e}");
+
+            for (parameter, expected) in point["grad"].as_object().unwrap() {
+                let expected = numbers(expected);
+                let scale = expected.iter().fold(1.0, |a: f64, b| a.max(b.abs()));
+                for (a, b) in grad[model.range(parameter).unwrap()].iter().zip(&expected) {
+                    let error = (a - b).abs() / scale;
+                    assert!(error < 1e-8, "{name}: gradient of {parameter} is {a}, expected {b}");
+                }
+            }
+        }
+    }
+}
+
+/// Covers the map to the unbounded space, which the reference does not.
+#[test]
+fn unbounded_gradient_matches_finite_differences() {
+    for name in ["national", "geo_options"] {
+        let model = case(name);
+        let q: Vec<f64> = (0..model.dim()).map(|i| (i as f64 * 0.7).sin() * 0.5).collect();
+        let mut grad = vec![0.0; q.len()];
+        let mut unused = vec![0.0; q.len()];
+        model.log_density(&q, &mut grad);
+        for i in 0..q.len() {
+            let h = 1e-5;
+            let mut at = |x: f64| {
+                let mut q = q.clone();
+                q[i] = x;
+                model.log_density(&q, &mut unused)
+            };
+            let slope = (at(q[i] + h) - at(q[i] - h)) / (2.0 * h);
+            assert!(
+                (slope - grad[i]).abs() < 1e-4 * (1.0 + slope.abs()),
+                "{name} {i}: {} vs {slope}",
+                grad[i]
+            );
+        }
+    }
+}

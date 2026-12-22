@@ -1,0 +1,369 @@
+//! Input data and the CSV loader.
+
+use std::collections::{BTreeSet, HashMap};
+use std::io::Read;
+
+use crate::Result;
+
+/// Model input. Every series is one `Vec` per variable, flattened as `[geo][time]`.
+#[derive(Debug, Clone)]
+pub struct InputData {
+    pub geos: Vec<String>,
+    pub times: Vec<String>,
+    /// Ends with `times`. Earlier dates have media only, for lagged effects.
+    pub media_times: Vec<String>,
+    /// `[geo][time]`
+    pub kpi: Vec<f64>,
+    /// `[geo][time]`. `None` for a non-revenue KPI whose value is unknown.
+    pub revenue_per_kpi: Option<Vec<f64>>,
+    /// `[geo]`, 1 in a national model.
+    pub population: Vec<f64>,
+    pub controls: Vec<Series>,
+    pub channels: Vec<Channel>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Series {
+    pub name: String,
+    /// `[geo][time]`
+    pub values: Vec<f64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Channel {
+    pub name: String,
+    /// `[geo][media_time]`
+    pub media: Vec<f64>,
+    /// `[geo][time]`
+    pub spend: Vec<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KpiType {
+    Revenue,
+    NonRevenue,
+}
+
+/// CSV column names of each variable.
+#[derive(Debug, Clone)]
+pub struct Columns {
+    /// `None` for national data.
+    pub geo: Option<String>,
+    pub time: String,
+    pub kpi: String,
+    pub kpi_type: KpiType,
+    pub revenue_per_kpi: Option<String>,
+    pub population: Option<String>,
+    pub controls: Vec<String>,
+    pub channels: Vec<ChannelColumns>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChannelColumns {
+    pub name: String,
+    pub media: String,
+    pub spend: String,
+}
+
+impl InputData {
+    /// Reads one row per geo and date. Dates on which a non-media value is
+    /// empty are media-only and must come before all other dates.
+    pub fn from_csv(reader: impl Read, columns: &Columns) -> Result<Self> {
+        let mut csv = csv::Reader::from_reader(reader);
+        let headers = csv.headers()?.clone();
+        let index = |name: &str| {
+            headers.iter().position(|h| h == name).ok_or_else(|| format!("column `{name}` is not in the CSV"))
+        };
+        let geo_col = columns.geo.as_deref().map(index).transpose()?;
+        let time_col = index(&columns.time)?;
+        let revenue_name = match columns.kpi_type {
+            KpiType::Revenue => None,
+            KpiType::NonRevenue => columns.revenue_per_kpi.as_deref(),
+        };
+        // Numeric columns: KPI, revenue per KPI, controls and spend, then population and media.
+        let mut names = vec![columns.kpi.as_str()];
+        names.extend(revenue_name);
+        names.extend(columns.controls.iter().map(String::as_str));
+        names.extend(columns.channels.iter().map(|c| c.spend.as_str()));
+        let n_non_media = names.len();
+        names.extend(columns.population.as_deref());
+        names.extend(columns.channels.iter().map(|c| c.media.as_str()));
+        let value_cols = names.iter().map(|n| index(n)).collect::<std::result::Result<Vec<_>, _>>()?;
+
+        let mut geos = BTreeSet::new();
+        let mut dates = BTreeSet::new();
+        let mut media_only = BTreeSet::new();
+        let mut rows: HashMap<(String, String), Vec<f64>> = HashMap::new();
+        for record in csv.records() {
+            let record = record?;
+            let geo = geo_col.map_or("national_geo", |c| &record[c]).to_string();
+            let time = record[time_col].to_string();
+            let values = value_cols
+                .iter()
+                .zip(&names)
+                .map(|(&c, name)| match &record[c] {
+                    "" => Ok(f64::NAN),
+                    s => s
+                        .parse::<f64>()
+                        .map_err(|_| format!("`{name}` is not a number at {geo}, {time}: `{s}`")),
+                })
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            if values[..n_non_media].iter().any(|v| v.is_nan()) {
+                media_only.insert(time.clone());
+            }
+            dates.insert(time.clone());
+            geos.insert(geo.clone());
+            if rows.insert((geo.clone(), time.clone()), values).is_some() {
+                return Err(format!("more than one row for {geo}, {time}").into());
+            }
+        }
+
+        // Meridian's order: Geo2 comes before Geo10.
+        let mut geos: Vec<String> = geos.into_iter().collect();
+        geos.sort_by(|a, b| natural_key(a).cmp(&natural_key(b)));
+        let media_times: Vec<String> = dates.into_iter().collect();
+        if !media_only.iter().eq(media_times.iter().take(media_only.len())) {
+            return Err(format!(
+                "non-media values are missing on {media_only:?}; only the earliest dates may have media alone"
+            )
+            .into());
+        }
+        let times = media_times[media_only.len()..].to_vec();
+        let series = |col: usize, dates: &[String]| -> Result<Vec<f64>> {
+            let mut out = Vec::with_capacity(geos.len() * dates.len());
+            for geo in &geos {
+                for t in dates {
+                    let row = rows
+                        .get(&(geo.clone(), t.clone()))
+                        .ok_or_else(|| format!("no row for {geo}, {t}"))?;
+                    out.push(row[col]);
+                }
+            }
+            Ok(out)
+        };
+
+        let mut col = 0..names.len();
+        let mut next = || col.next().expect("one column per name");
+        let kpi = series(next(), &times)?;
+        let revenue_per_kpi = match columns.kpi_type {
+            KpiType::Revenue => Some(vec![1.0; kpi.len()]),
+            KpiType::NonRevenue => revenue_name.map(|_| series(next(), &times)).transpose()?,
+        };
+        let controls = columns
+            .controls
+            .iter()
+            .map(|name| Ok(Series { name: name.clone(), values: series(next(), &times)? }))
+            .collect::<Result<Vec<_>>>()?;
+        let spend = columns.channels.iter().map(|_| series(next(), &times)).collect::<Result<Vec<_>>>()?;
+        // Meridian averages the population of each geo over time.
+        let population = columns
+            .population
+            .as_ref()
+            .map(|_| series(next(), &media_times))
+            .transpose()?
+            .map(|p| p.chunks(media_times.len()).map(mean).collect::<Vec<_>>());
+        let channels = columns
+            .channels
+            .iter()
+            .zip(spend)
+            .map(|(c, spend)| {
+                Ok(Channel { name: c.name.clone(), media: series(next(), &media_times)?, spend })
+            })
+            .collect::<Result<Vec<_>>>()?;
+
+        let population = if geos.len() == 1 {
+            vec![1.0]
+        } else {
+            population.ok_or("a geo model needs a population column")?
+        };
+        let data =
+            InputData { geos, times, media_times, kpi, revenue_per_kpi, population, controls, channels };
+        data.validate()?;
+        Ok(data)
+    }
+
+    pub fn is_national(&self) -> bool {
+        self.geos.len() == 1
+    }
+
+    /// Checks shapes and values. The model relies on these holding.
+    pub fn validate(&self) -> Result<()> {
+        let n = self.geos.len() * self.times.len();
+        let n_media = self.geos.len() * self.media_times.len();
+        if n == 0 {
+            return Err("the data has no rows with a KPI".into());
+        }
+        if self.channels.is_empty() {
+            return Err("at least one media channel is required".into());
+        }
+        if !self.media_times.ends_with(&self.times) {
+            return Err("`media_times` must end with `times`".into());
+        }
+        check_dates(&self.media_times)?;
+        for (what, names) in [
+            ("geo", self.geos.iter().collect::<Vec<_>>()),
+            ("control", self.controls.iter().map(|c| &c.name).collect()),
+            ("channel", self.channels.iter().map(|c| &c.name).collect()),
+        ] {
+            if names.iter().collect::<BTreeSet<_>>().len() != names.len() {
+                return Err(format!("{what} names must be unique").into());
+            }
+        }
+
+        let check = |name: &str, values: &[f64], len: usize, min: f64| -> Result<()> {
+            if values.len() != len {
+                return Err(format!("{name} has {} values, expected {len}", values.len()).into());
+            }
+            match values.iter().find(|v| !v.is_finite() || **v < min) {
+                Some(v) if v.is_finite() => Err(format!("{name} must not be negative, found {v}").into()),
+                Some(_) => Err(format!("{name} has missing or infinite values").into()),
+                None => Ok(()),
+            }
+        };
+        check("KPI", &self.kpi, n, 0.0)?;
+        check("population", &self.population, self.geos.len(), 0.0)?;
+        if self.population.contains(&0.0) {
+            return Err("population must be positive in every geo".into());
+        }
+        if let Some(r) = &self.revenue_per_kpi {
+            check("revenue per KPI", r, n, 0.0)?;
+            if r.iter().all(|v| *v == 0.0) {
+                return Err("revenue per KPI is 0 everywhere".into());
+            }
+        }
+        for c in &self.controls {
+            check(&format!("control `{}`", c.name), &c.values, n, f64::NEG_INFINITY)?;
+        }
+        for c in &self.channels {
+            check(&format!("media of `{}`", c.name), &c.media, n_media, 0.0)?;
+            check(&format!("spend of `{}`", c.name), &c.spend, n, 0.0)?;
+            if c.media.iter().all(|v| *v == 0.0) {
+                return Err(format!("media of `{}` is 0 everywhere", c.name).into());
+            }
+            if c.spend.iter().all(|v| *v == 0.0) {
+                return Err(format!("spend of `{}` is 0 everywhere", c.name).into());
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn mean(x: &[f64]) -> f64 {
+    x.iter().sum::<f64>() / x.len() as f64
+}
+
+/// Splits off runs of digits, so that they compare as numbers.
+fn natural_key(name: &str) -> Vec<(bool, u64, &[u8])> {
+    name.as_bytes()
+        .chunk_by(|a, b| a.is_ascii_digit() == b.is_ascii_digit())
+        .map(|run| match str::from_utf8(run).ok().and_then(|s| s.parse().ok()) {
+            Some(number) => (false, number, run),
+            None => (true, 0, run),
+        })
+        .collect()
+}
+
+/// Dates must be `yyyy-mm-dd`, ascending and evenly spaced. Like Meridian, this
+/// accepts calendar months, quarters and years as even.
+fn check_dates(dates: &[String]) -> Result<()> {
+    let days = dates
+        .iter()
+        .map(|d| day_number(d).ok_or_else(|| format!("`{d}` is not a yyyy-mm-dd date")))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let gaps: Vec<i64> = days.windows(2).map(|w| w[1] - w[0]).collect();
+    let within = |lo, hi| gaps.iter().all(|g| (lo..=hi).contains(g));
+    let even = gaps.iter().all(|g| *g == gaps[0] && *g > 0);
+    if even || within(28, 31) || within(90, 92) || within(365, 366) {
+        Ok(())
+    } else {
+        Err("dates must be evenly spaced".into())
+    }
+}
+
+/// Days since a fixed epoch in the Gregorian calendar.
+fn day_number(date: &str) -> Option<i64> {
+    let b = date.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return None;
+    }
+    let part = |r: std::ops::Range<usize>| -> Option<i64> { date.get(r)?.parse::<u32>().ok().map(i64::from) };
+    let (y, m, d) = (part(0..4)?, part(5..7)?, part(8..10)?);
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let month_len = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    if !(1..=12).contains(&m) || d < 1 || d > month_len[m as usize - 1] {
+        return None;
+    }
+    let before = y - 1;
+    let day_of_year = month_len[..m as usize - 1].iter().sum::<i64>() + d;
+    Some(before * 365 + before / 4 - before / 100 + before / 400 + day_of_year)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn columns() -> Columns {
+        Columns {
+            geo: Some("geo".into()),
+            time: "time".into(),
+            kpi: "kpi".into(),
+            kpi_type: KpiType::NonRevenue,
+            revenue_per_kpi: None,
+            population: Some("pop".into()),
+            controls: vec![],
+            channels: vec![ChannelColumns {
+                name: "tv".into(),
+                media: "tv".into(),
+                spend: "tv_spend".into(),
+            }],
+        }
+    }
+
+    #[test]
+    fn leading_rows_without_kpi_are_media_only() {
+        // Rows are deliberately out of order.
+        let csv = "geo,time,kpi,pop,tv,tv_spend\n\
+                   a,2024-01-15,3,10,5,1\na,2024-01-01,,10,7,\na,2024-01-08,2,10,6,1\n\
+                   b,2024-01-01,,20,1,\nb,2024-01-08,4,20,2,1\nb,2024-01-15,5,20,3,1\n";
+        let data = InputData::from_csv(csv.as_bytes(), &columns()).unwrap();
+        assert_eq!(data.times, ["2024-01-08", "2024-01-15"]);
+        assert_eq!(data.kpi, [2.0, 3.0, 4.0, 5.0]);
+        assert_eq!(data.channels[0].media, [7.0, 6.0, 5.0, 1.0, 2.0, 3.0]);
+        assert_eq!(data.population, [10.0, 20.0]);
+    }
+
+    #[test]
+    fn geos_sort_naturally() {
+        let mut names = ["Geo10", "Geo2", "Geo1", "7", "East"];
+        names.sort_by(|a, b| natural_key(a).cmp(&natural_key(b)));
+        assert_eq!(names, ["7", "East", "Geo1", "Geo2", "Geo10"]);
+    }
+
+    #[test]
+    fn rejects_bad_input() {
+        let load = |rows: &str| {
+            let csv = format!("geo,time,kpi,pop,tv,tv_spend\n{rows}");
+            InputData::from_csv(csv.as_bytes(), &columns()).unwrap_err().to_string()
+        };
+        let gap = load("a,2024-01-01,1,1,1,1\na,2024-01-08,,1,1,1\na,2024-01-15,1,1,1,1\n");
+        assert!(gap.contains("only the earliest dates"), "{gap}");
+        let missing = load("a,2024-01-01,1,1,1,1\na,2024-01-08,1,1,1,1\nb,2024-01-01,1,1,1,1\n");
+        assert!(missing.contains("no row for b, 2024-01-08"), "{missing}");
+        let uneven = load("a,2024-01-01,1,1,1,1\na,2024-01-08,1,1,1,1\na,2024-01-16,1,1,1,1\n");
+        assert!(uneven.contains("evenly spaced"), "{uneven}");
+        let negative = load("a,2024-01-01,-1,1,1,1\n");
+        assert!(negative.contains("KPI must not be negative"), "{negative}");
+        let text = load("a,2024-01-01,x,1,1,1\n");
+        assert!(text.contains("not a number"), "{text}");
+    }
+
+    #[test]
+    fn day_numbers_follow_the_calendar() {
+        let gap = |a, b| day_number(b).unwrap() - day_number(a).unwrap();
+        assert_eq!(gap("2023-12-31", "2024-01-01"), 1);
+        assert_eq!(gap("2024-02-28", "2024-03-01"), 2);
+        assert_eq!(gap("2100-02-28", "2100-03-01"), 1);
+        assert_eq!(day_number("2023-02-29"), None);
+        assert_eq!(day_number("2024-1-01"), None);
+    }
+}

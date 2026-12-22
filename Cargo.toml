@@ -1,0 +1,7 @@
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+# The gradient tests and the sampler are unusably slow without optimization.
+[profile.dev]
+opt-level = 2
