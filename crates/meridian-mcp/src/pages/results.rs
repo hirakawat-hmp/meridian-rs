@@ -846,6 +846,9 @@ fn contributions(c: &Channels, w: &Words) -> Page {
 /// What the advertiser did besides media, such as price or promotions.
 fn treatments(d: &Data, w: &Words, out: &mut Vec<Page>) {
     let all = &d.channels.treatments;
+    if all.is_empty() {
+        return;
+    }
     let of = |test: fn(&Stat) -> bool| -> Vec<&str> {
         all.iter().filter(|t| test(&t.incremental_outcome)).map(|t| t.channel.as_str()).collect()
     };
@@ -892,9 +895,6 @@ fn treatments(d: &Data, w: &Words, out: &mut Vec<Page>) {
         ("全体に占める割合", 164.0, true),
         ("見立て", 150.0, true),
     ];
-    if all.is_empty() {
-        return;
-    }
     let tables =
         Table::new(LEFT, 136.0, &columns, all.iter().map(row).collect()).size(16.0).pages(56.0, 480.0);
     let n = tables.len();
