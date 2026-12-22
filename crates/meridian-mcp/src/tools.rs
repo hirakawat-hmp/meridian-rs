@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use meridian::analysis::{Analyzer, ChangingEffect, Scope};
 use meridian::calibration::{Experiment, roi_prior};
-use meridian::data::{Columns, InputData};
+use meridian::data::{Channel, Columns, InputData};
 use meridian::eda::{Eda, check_priors, explore};
 use meridian::health::review;
 use meridian::model::Model;
@@ -527,10 +527,13 @@ fn joint_budget(models: &[(String, Fitted)], mut args: Optimize, plan: Option<Pl
         for (other_id, other) in &models[..i] {
             let other = &other.model.data;
             let same_geo = data.geos.len() > 1 && data.geos.iter().any(|g| other.geos.contains(g));
-            let same_channel = data.channels.iter().any(|c| other.channels.iter().any(|o| o.name == c.name));
-            if same_geo && same_channel {
+            let is_shared = |c: &Channel| {
+                let mut others = other.channels.iter();
+                others.any(|o| o.name == c.name && (same_geo || o.spend == c.spend))
+            };
+            if data.channels.iter().any(is_shared) {
                 warnings.push(format!(
-                    "the models {other_id} and {id} share geos and channels; if they count the same spend, it is counted twice"
+                    "the models {other_id} and {id} share channels; if they count the same spend, it is counted twice"
                 ));
             }
         }
