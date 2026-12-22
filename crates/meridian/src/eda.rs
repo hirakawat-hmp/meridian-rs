@@ -1,5 +1,7 @@
 //! Checks of the data before the fit, with the methods and thresholds of Meridian.
 
+use serde::Serialize;
+
 use crate::Result;
 use crate::analysis::{Analyzer, Scope};
 use crate::data::{InputData, mean};
@@ -11,7 +13,8 @@ const MAX_VIF: f64 = 1000.0;
 /// Below this, a scaled variable counts as constant.
 const MIN_SD: f64 = 1e-4;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Severity {
     /// Look at it before the fit.
     Review,
@@ -19,7 +22,8 @@ pub enum Severity {
     Fail,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Check {
     KpiVariability,
     Correlation,
@@ -31,7 +35,7 @@ pub enum Check {
     CostOutliers,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Finding {
     pub check: Check,
     pub severity: Severity,
@@ -40,13 +44,14 @@ pub struct Finding {
 }
 
 /// A statistic of one geo, or of all the data if `geo` is `None`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Part<T> {
     pub geo: Option<String>,
     pub value: T,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Kind {
     Kpi,
     /// A control, or the impressions of a channel.
@@ -56,7 +61,7 @@ pub enum Kind {
 }
 
 /// Variation over time of a scaled variable in one geo.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Variability {
     pub variable: String,
     pub kind: Kind,
@@ -68,7 +73,7 @@ pub struct Variability {
     pub outliers: Vec<(String, f64)>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct CostPerUnit {
     pub channel: String,
     pub geo: String,
@@ -81,7 +86,7 @@ pub struct CostPerUnit {
 }
 
 /// NaN for a constant variable.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct GeoStatistics {
     pub variable: String,
     /// Adjusted R² of a regression on geo. Near 1, the variable hardly varies over time.
@@ -97,7 +102,7 @@ pub struct GeoStatistics {
     pub raw_population_correlation: Option<f64>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Eda {
     pub findings: Vec<Finding>,
     /// Channels, as impressions, then controls.
@@ -291,7 +296,7 @@ fn findings(eda: &Eda) -> Vec<Finding> {
 }
 
 /// What the priors alone imply.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct PriorCheck {
     /// If high, the priors give the media too much credit.
     pub negative_baseline_probability: f64,

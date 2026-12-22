@@ -5,6 +5,9 @@ use std::ops::Range;
 
 use nuts_rs::rand::{SeedableRng, rngs::StdRng};
 
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
 use crate::Result;
 use crate::data::{InputData, Media, Series, mean};
 use crate::prior::Prior;
@@ -14,14 +17,16 @@ use crate::transform::{
 };
 
 /// How a channel's coefficient varies between geos.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum MediaEffects {
     LogNormal,
     Normal,
 }
 
 /// Model settings. The defaults are those of Meridian.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
 pub struct ModelSpec {
     pub priors: Priors,
     /// Ignored in a national model, which has a single coefficient per channel.
@@ -60,7 +65,8 @@ impl Default for ModelSpec {
 }
 
 /// Each field has one prior for all of its elements, or one per element.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
 pub struct Priors {
     pub knot_values: Vec<Prior>,
     pub tau_g_excl_baseline: Vec<Prior>,

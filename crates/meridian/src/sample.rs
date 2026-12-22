@@ -5,10 +5,14 @@ use std::collections::HashMap;
 use nuts_rs::rand::{Rng, RngExt, SeedableRng, rngs::StdRng};
 use nuts_rs::{Chain, CpuLogpFunc, CpuMath, CpuMathError, DiagNutsSettings, HasDims, LogpError, Settings};
 
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
 use crate::Result;
 use crate::model::Model;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
 pub struct SampleSettings {
     pub n_chains: usize,
     /// Draws used to tune the sampler, then discarded.
@@ -35,15 +39,36 @@ pub struct ChainDraws {
 
 /// Runs the chains in parallel, one thread each.
 pub fn sample_posterior(model: &Model, settings: &SampleSettings) -> Result<Vec<ChainDraws>> {
+    sample_posterior_while(model, settings, &|| true)
+}
+
+/// Like [`sample_posterior`], but calls `go_on` after every draw of every chain, those of the
+/// tuning included. Stops with an error once it returns `false`.
+pub fn sample_posterior_while(
+    model: &Model,
+    settings: &SampleSettings,
+    go_on: &(dyn Fn() -> bool + Sync),
+) -> Result<Vec<ChainDraws>> {
+    if settings.n_chains == 0 || settings.n_keep == 0 {
+        return Err("at least one chain and one draw are needed".into());
+    }
+    if !(settings.target_accept > 0.0 && settings.target_accept < 1.0) {
+        return Err("the target acceptance probability must be between 0 and 1".into());
+    }
     std::thread::scope(|scope| {
         let chains: Vec<_> = (0..settings.n_chains)
-            .map(|chain| scope.spawn(move || run_chain(model, settings, chain as u64)))
+            .map(|chain| scope.spawn(move || run_chain(model, settings, chain as u64, go_on)))
             .collect();
         chains.into_iter().map(|c| c.join().map_err(|_| "a sampling thread panicked")?).collect()
     })
 }
 
-fn run_chain(model: &Model, settings: &SampleSettings, chain: u64) -> Result<ChainDraws> {
+fn run_chain(
+    model: &Model,
+    settings: &SampleSettings,
+    chain: u64,
+    go_on: &(dyn Fn() -> bool + Sync),
+) -> Result<ChainDraws> {
     let mut nuts = DiagNutsSettings { num_tune: settings.n_tune as u64, ..Default::default() };
     nuts.adapt_options.step_size_settings.target_accept = settings.target_accept;
     let mut rng = StdRng::seed_from_u64(settings.seed.wrapping_add(chain << 32));
@@ -62,14 +87,20 @@ fn run_chain(model: &Model, settings: &SampleSettings, chain: u64) -> Result<Cha
 
     for _ in 0..settings.n_tune {
         sampler.draw()?;
+        check_go_on(go_on)?;
     }
     let mut out = ChainDraws { draws: Vec::with_capacity(settings.n_keep), n_divergent: 0 };
     for _ in 0..settings.n_keep {
         let (q, progress) = sampler.draw()?;
         out.draws.push(model.constrain(&q));
         out.n_divergent += usize::from(progress.diverging);
+        check_go_on(go_on)?;
     }
     Ok(out)
+}
+
+fn check_go_on(go_on: &dyn Fn() -> bool) -> Result<()> {
+    if go_on() { Ok(()) } else { Err("the sampling was stopped".into()) }
 }
 
 struct Density<'a>(&'a Model);

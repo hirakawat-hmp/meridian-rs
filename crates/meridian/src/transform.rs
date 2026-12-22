@@ -1,9 +1,13 @@
 //! Knots, adstock and Hill, each with the backward pass its gradient needs.
 
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
 use crate::Result;
 
 /// Time effects interpolate linearly between knots.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum Knots {
     /// One knot in a national model, one per time period in a geo model.
     Default,
@@ -66,7 +70,8 @@ impl Knots {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum Decay {
     Geometric,
     Binomial,

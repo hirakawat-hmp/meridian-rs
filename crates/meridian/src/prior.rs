@@ -1,9 +1,13 @@
 //! Prior distributions and the map from the sampler's unbounded space.
 
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
 use nuts_rs::rand::{Rng, RngExt};
 use rand_distr::{Beta, Distribution, StandardNormal};
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Prior {
     /// A constant. The parameter is not sampled.
     Fixed(f64),

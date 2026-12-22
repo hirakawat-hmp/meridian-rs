@@ -3,6 +3,9 @@
 use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
 
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
 use crate::Result;
 
 /// Model input. Every series is one `Vec` per variable, flattened as `[geo][time]`.
@@ -59,28 +62,36 @@ pub(crate) struct Media<'a> {
     pub frequency: Option<&'a [f64]>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum KpiType {
     Revenue,
     NonRevenue,
 }
 
 /// CSV column names of each variable.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Columns {
     /// `None` for national data.
+    #[serde(default)]
     pub geo: Option<String>,
     pub time: String,
     pub kpi: String,
     pub kpi_type: KpiType,
+    #[serde(default)]
     pub revenue_per_kpi: Option<String>,
+    #[serde(default)]
     pub population: Option<String>,
+    #[serde(default)]
     pub controls: Vec<String>,
     pub channels: Vec<ChannelColumns>,
+    #[serde(default)]
     pub organic_media: Vec<OrganicColumns>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ChannelColumns {
     pub name: String,
     /// Reach, if there is a frequency.
@@ -89,7 +100,8 @@ pub struct ChannelColumns {
     pub spend: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct OrganicColumns {
     pub name: String,
     /// Reach, if there is a frequency.

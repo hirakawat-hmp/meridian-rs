@@ -3,6 +3,8 @@
 
 use std::ops::Range;
 
+use serde::Serialize;
+
 use crate::Result;
 use crate::data::{Media, mean};
 use crate::model::Model;
@@ -48,7 +50,7 @@ impl Default for Scenario {
 }
 
 /// Summary of a quantity over the draws.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize)]
 pub struct Stat {
     pub mean: f64,
     pub median: f64,
@@ -76,7 +78,7 @@ pub(crate) fn quantile(sorted: &[f64], p: f64) -> f64 {
     low + (high - low) * at.fract()
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct PaidMetrics {
     pub channel: String,
     pub spend: f64,
@@ -100,7 +102,7 @@ pub struct PaidMetrics {
     pub effectiveness: Option<Stat>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct OrganicMetrics {
     pub channel: String,
     pub incremental_outcome: Stat,
@@ -110,7 +112,7 @@ pub struct OrganicMetrics {
 }
 
 /// Expected outcome with all media at 0.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize)]
 pub struct Baseline {
     pub outcome: Stat,
     /// Percentage of the expected outcome.
@@ -119,14 +121,14 @@ pub struct Baseline {
 }
 
 /// The outcome of all geos in scope on one date.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct TimePoint {
     pub time: String,
     pub actual: f64,
     pub expected: Stat,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize)]
 pub struct Accuracy {
     pub r_squared: f64,
     pub mape: f64,
@@ -135,7 +137,7 @@ pub struct Accuracy {
 }
 
 /// How close the mean expected outcome is to the actual one.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize)]
 pub struct PredictiveAccuracy {
     /// Over each geo and date.
     pub geo: Accuracy,
@@ -144,7 +146,7 @@ pub struct PredictiveAccuracy {
 }
 
 /// How the ROI of a channel depends on frequency, for the impressions of the past.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct FrequencyCurve {
     pub channel: String,
     /// Frequency and ROI.
@@ -157,7 +159,7 @@ pub struct FrequencyCurve {
     pub mroi_by_frequency: Stat,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ResponseCurve {
     pub channel: String,
     /// Spend and incremental outcome.
@@ -165,7 +167,7 @@ pub struct ResponseCurve {
 }
 
 /// A channel's quantity split by path. Without mediators, all of it is remaining.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Decomposition {
     pub channel: String,
     /// Through the mediators.

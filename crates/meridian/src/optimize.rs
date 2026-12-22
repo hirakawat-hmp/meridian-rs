@@ -1,6 +1,8 @@
 //! Budget optimization: the split of spend across paid channels with the highest
 //! incremental outcome.
 
+use serde::Serialize;
+
 use crate::Result;
 use crate::analysis::{Analyzer, PaidMetrics, Scenario, Scope};
 
@@ -45,7 +47,7 @@ impl Default for Options {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Optimization {
     /// Each paid channel, then their total.
     pub before: Vec<PaidMetrics>,

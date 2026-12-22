@@ -2,6 +2,8 @@
 
 use nuts_rs::rand::{RngExt, SeedableRng, rngs::StdRng};
 
+use serde::Serialize;
+
 use crate::Result;
 use crate::analysis::{Analyzer, Scope};
 use crate::data::mean;
@@ -23,14 +25,16 @@ const HDI_PROBABILITY: f64 = 0.8;
 const PRIOR_RELATIVE_WIDTH: f64 = 2.0687;
 const MIN_CORRELATION: f64 = 0.1;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Status {
     Pass,
     Review,
     Fail,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Check {
     /// The highest R-hat of the sampled parameters. NaN with a single chain or draw.
     Convergence,
@@ -54,7 +58,7 @@ pub enum Check {
     PotentialBias,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct CheckResult {
     pub check: Check,
     pub status: Status,
@@ -63,7 +67,7 @@ pub struct CheckResult {
     pub channels: Vec<ChannelResult>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ChannelResult {
     pub channel: String,
     pub status: Status,
@@ -71,7 +75,7 @@ pub struct ChannelResult {
     pub value: Option<f64>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Health {
     /// `Fail` if any check fails. Without convergence, the other checks mean little.
     pub status: Status,
