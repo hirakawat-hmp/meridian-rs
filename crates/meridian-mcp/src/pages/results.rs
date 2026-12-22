@@ -1665,6 +1665,7 @@ mod tests {
             columns: serde_json::from_value(columns).unwrap(),
             revenue: false,
             geos: 1,
+            chosen_geos: vec![],
             dates: vec![],
         };
         let stat = |mean: f64| json!({ "mean": mean, "ci_low": mean, "ci_high": mean });
