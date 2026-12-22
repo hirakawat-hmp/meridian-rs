@@ -74,6 +74,24 @@ Claudeに頼むだけで、CSVの確認、学習、予算の最適化、レポ�
 - 管理画面のモデルの「シナリオを試す」で、チャネルごとの広告費をスライダーで動かし、増分成果とROIの見込みを90%区間つきで見られる。条件はURLに残る
 - 管理画面にログインはない。同じPCのほかのプログラムや利用者からは開ける
 
+### Dockerで動かす
+
+MCPサーバーと管理画面を、HTTPの1つのポートで出します。1人で使う前提で、利用者ごとにデータは分かれません。
+
+```sh
+docker build -t meridian-mcp .
+export MERIDIAN_TOKEN=$(openssl rand -hex 32)
+docker run -d --init --name meridian -p 127.0.0.1:47800:47800 -v meridian:/data -e MERIDIAN_TOKEN meridian-mcp
+claude mcp add --transport http meridian http://localhost:47800/mcp --header "Authorization: Bearer $MERIDIAN_TOKEN"
+```
+
+- 管理画面は `http://localhost:47800`。ログインを求められたら、ユーザー名は何でもよく、パスワードにトークンを入れる
+- 読めるCSVは `inbox` にあるものだけ。管理画面のプロジェクトのページから置く
+- データはボリューム(`/data`)に残る。コンテナを止めると、学習も止まる
+- 別のポートやホスト名で使うときは、`-e MERIDIAN_URL=https://meridian.example.com` のように、ブラウザから見えるURLを渡す。レポートなどのURLがこれになり、このホストへの接続も受け付ける
+- 通信は暗号化しない。ほかのPCから使うときは、HTTPSのプロキシを前に置く
+- Dockerを使わずに `meridian-mcp serve` でも動く。待ち受けは `127.0.0.1:47800` で、`serve <IP>:<ポート>` で変えられる。`127.0.0.1` 以外では `MERIDIAN_TOKEN` が必須
+
 ## 開発
 
 ```sh
@@ -81,7 +99,7 @@ cargo build --release
 claude mcp add meridian -e MERIDIAN_DATA_DIR=<CSVのあるフォルダ> -- "$PWD/target/release/meridian-mcp"
 ```
 
-- `crates/meridian-mcp`: PCの中だけで動くstdioのMCPサーバー、レポート、管理画面
+- `crates/meridian-mcp`: stdioとHTTPのMCPサーバー、レポート、管理画面
 - `crates/meridian`: 学習エンジン。ファイルやOSに依存しないライブラリ
 - `plugin`: 本家のスキル4つをこのMCPのツールに合わせて直したものと、配布用のファイルを作るスクリプト
 
