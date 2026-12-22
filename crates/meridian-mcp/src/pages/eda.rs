@@ -4,8 +4,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
-    Explored, Words, balanced, commas, date, date_ticks, decimals, finish, fit, found, grid, numbered,
-    outliers_title, path, percent, scaled, to_check,
+    Explored, Words, balanced, commas, date, date_ticks, decimals, finish, fit, found, grid, no_outliers,
+    numbered, outliers_title, path, percent, scaled, to_check,
 };
 use crate::error::Result;
 use crate::slide::{Color, LEFT, Page, RIGHT, Table, text};
@@ -196,6 +196,13 @@ fn outliers(e: &Explored, w: &Words, out: &mut Vec<Page>) {
     } else {
         format!("棒は、外れ値があった{}。", w.every())
     };
+    if e.outliers.iter().all(|o| o.count() == 0) {
+        let lead = "四分位範囲の1.5倍より外にある値を、項目ごとに探した。".into();
+        let mut page = Page::new("外れ値", "", outliers_title(&e.outliers, w), lead);
+        page.add(no_outliers(e, w));
+        out.push(page);
+        return;
+    }
     for (k, part) in balanced(&e.outliers, 6).enumerate() {
         let title = outliers_title(&e.outliers, w);
         let mut page = Page::new("外れ値", numbered("", k, n_pages), title, lead.clone());

@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use meridian::data::{Columns, day_number};
 use serde::{Deserialize, Deserializer};
 
-use crate::slide::{Color, Item, LEFT, Page, Point, RIGHT, Text, fit, text, text_width};
+use crate::slide::{Color, Item, LEFT, Page, Point, RIGHT, Table, Text, fit, text, text_width};
 
 /// JSON has no NaN, so it comes as null.
 fn number<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
@@ -188,6 +188,13 @@ impl Words {
         };
         format!("{}{}", text.replace('-', "−"), self.currency)
     }
+    /// The same on an axis.
+    pub fn rate_tick(&self, x: f64) -> String {
+        if x == 0.0 {
+            return "0".into();
+        }
+        format!("{}{}", if x < 1.0 { commas(x) } else { self.tick(x) }, self.currency)
+    }
     pub fn rate_range(&self, s: &Stat) -> String {
         let low = self.rate(s.ci_low);
         format!("{}〜{}", low.strip_suffix(&self.currency).unwrap_or(&low), self.rate(s.ci_high))
@@ -198,6 +205,10 @@ impl Words {
     /// One unit of money.
     pub fn one(&self) -> String {
         format!("1{}", self.currency)
+    }
+    /// The unit after those spent so far.
+    pub fn next_one(&self) -> String {
+        if self.currency.is_empty() { "次の広告費1".into() } else { format!("次の{}", self.one()) }
     }
     pub fn per_one(&self) -> String {
         if self.currency.is_empty() {
@@ -293,7 +304,7 @@ pub fn scaled(x: f64) -> String {
         1e9.. => fixed(x / 1e8, 1) + "億",
         1e8.. => fixed(x / 1e8, 2) + "億",
         1e6.. => fixed(x / 1e4, 0) + "万",
-        1e4.. => fixed(x / 1e4, 1) + "万",
+        1e4.. => commas((x / 1e3).round() / 10.0) + "万",
         100.0.. => fixed(x, 0),
         10.0.. => fixed(x, 1),
         _ => commas((x * 100.0).round() / 100.0),
@@ -429,6 +440,21 @@ fn outliers_title(outliers: &[Outliers], w: &Words) -> String {
     }
 }
 
+/// In place of figures without a mark in them.
+fn no_outliers(e: &Explored, w: &Words) -> Table {
+    let rows = vec![
+        vec!["確かめた項目".into(), format!("{}項目", e.outliers.len())],
+        vec!["外れ値".into(), "0件".into()],
+        vec!["期間".into(), w.period()],
+        vec!["データ点".into(), commas(e.n_data_points as f64)],
+        vec!["推定する値".into(), commas(e.n_parameters as f64)],
+    ];
+    Table::new(LEFT, 136.0, &[("確認", 260.0, false), ("結果", 520.0, false)], rows)
+        .size(16.0)
+        .pages(52.0, 480.0)
+        .swap_remove(0)
+}
+
 fn found<'a>(explored: &'a Explored, check: &str) -> Option<&'a Finding> {
     // A failure comes before what is only to look at.
     explored.findings.iter().find(|f| f.check == check)
@@ -513,6 +539,7 @@ mod tests {
         assert_eq!(scaled(98_541_445.0), "9,854万");
         assert_eq!(scaled(12_345.0), "1.2万");
         assert_eq!(scaled(142_345.0), "14.2万");
+        assert_eq!(scaled(-600_000.0), "−60万");
         assert_eq!(scaled(-1234.4), "−1,234");
         assert_eq!(scaled(f64::NAN), "–");
         let s = Stat { mean: 0.0, ci_low: 44_007_213.0, ci_high: 181_704_399.0 };

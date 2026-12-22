@@ -6,8 +6,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
-    Explored, Stat, Words, balanced, commas, date_ticks, decimals, finish, fit, grid, number, numbered,
-    outliers_title, path, percent, to_check,
+    Explored, Stat, Words, balanced, commas, date_ticks, decimals, everywhere, finish, fit, grid,
+    no_outliers, number, numbered, outliers_title, path, percent, to_check,
 };
 use crate::error::Result;
 use crate::slide::{Chart, Color, LEFT, Page, RIGHT, Table, text, text_width, ticks};
@@ -175,6 +175,7 @@ struct Data {
     optimization: Option<Budget>,
     optimize: Option<Asked>,
     spec: Value,
+    dataset: Value,
     sampling: Value,
     engine: String,
 }
@@ -224,7 +225,7 @@ pub fn pages(data: &Value, w: &Words) -> Result<Vec<Page>> {
         outliers(e, w, &mut out);
     }
     health(&d, w, &mut out);
-    out.push(accuracy(&d.time_series, w));
+    out.push(accuracy(&d, w));
     out.push(contributions(&d.channels, w));
     efficiency(&d.channels, w, &mut out);
     response(&d, w, &mut out);
@@ -246,6 +247,48 @@ pub fn pages(data: &Value, w: &Words) -> Result<Vec<Page>> {
 pub fn is_doubtful(data: &Value) -> bool {
     let models = data["health"]["models"].as_array().into_iter().flatten();
     models.flat_map(|m| m["health"]["checks"].as_array().into_iter().flatten()).any(|c| c["status"] == "fail")
+}
+
+/// Knots of the time effect, and whether there is one for each date.
+fn sections(d: &Data, w: &Words) -> (usize, bool) {
+    let n_dates = d.dataset["summary"]["n_dates"].as_u64().unwrap_or_default() as usize;
+    let n = match &d.spec["model"]["knots"] {
+        Value::Object(o) => match o.values().next() {
+            Some(Value::Array(at)) => at.len(),
+            count => count.and_then(Value::as_u64).unwrap_or_default() as usize,
+        },
+        _ if w.geos == 1 => 1,
+        _ => n_dates,
+    };
+    (n, n > 1 && n == n_dates)
+}
+
+/// The channels among `raw` whose spend varies the reach alone, which has no saturation.
+fn linear<'a>(raw: impl IntoIterator<Item = &'a str>, w: &Words) -> String {
+    let has_frequency =
+        |name: &&str| w.columns.channels.iter().any(|c| c.name == **name && c.frequency.is_some());
+    let names: Vec<&str> = raw.into_iter().filter(has_frequency).collect();
+    if names.is_empty() {
+        return String::new();
+    }
+    format!("{}は、頻度を過去のままにして届く人数だけを増やす計算なので、伸びの鈍りが出ない。", w.who(names))
+}
+
+/// Runs of channels, from the largest mean, whose intervals hang together: only within one
+/// can the order change.
+fn ties(ranked: &[Stat]) -> Vec<std::ops::Range<usize>> {
+    let mut out = vec![];
+    let mut start = 0;
+    for end in 1..=ranked.len() {
+        let low = ranked[..end].iter().map(|s| s.ci_low).fold(f64::INFINITY, f64::min);
+        if ranked[end..].iter().all(|s| s.ci_high <= low) {
+            if end - start > 1 {
+                out.push(start..end);
+            }
+            start = end;
+        }
+    }
+    out
 }
 
 fn checks(d: &Data) -> impl Iterator<Item = &Check> {
@@ -415,6 +458,17 @@ fn outliers(e: &Explored, w: &Words, out: &mut Vec<Page>) {
     } else {
         format!("学習の前に行った確認。色のついた地域に、ふだんの動きから大きく離れた{every}がある。")
     };
+    if e.outliers.iter().all(|o| o.count() == 0) {
+        let lead = "学習の前に行った確認。ふだんの動きから大きく離れた値を、項目ごとに探した。".into();
+        let mut page = Page::new("データ", "", title, lead);
+        page.add(no_outliers(e, w));
+        page.add(text(976.0, 136.0, 256.0, "確かめること").size(18.0).bold());
+        page.points(976.0, 172.0, 256.0, 152.0, &checks[..checks.len().min(3)]);
+        out.push(page);
+        return;
+    }
+    // That of the title.
+    let named = everywhere(&e.outliers, w).map(|(o, ..)| (&o.variable, &o.kind));
     let n_pages = e.outliers.len().div_ceil(12);
     for (k, part) in balanced(&e.outliers, 12).enumerate() {
         let mut page = Page::new("データ", numbered("", k, n_pages), title.clone(), lead.clone());
@@ -441,14 +495,14 @@ fn outliers(e: &Explored, w: &Words, out: &mut Vec<Page>) {
                 let y = 176.0 + step * i as f64;
                 let name = fit(&w.variable(&o.variable, &o.kind), 15.0, 140.0);
                 page.add(text(LEFT, y + step / 2.0 - 11.0, 144.0, name).bold());
-                let is_kpi = o.kind == "kpi";
+                let red = named == Some((&o.variable, &o.kind));
                 page.rect(196.0, y + 1.0, 660.0 - gap, step - 2.0, Color::Face);
                 for g in &o.geos {
-                    let color = if is_kpi { Color::Red } else { Color::Ink };
+                    let color = if red { Color::Red } else { Color::Ink };
                     page.rect(196.0 + cell * *g as f64, y + 1.0, cell - gap, step - 2.0, color);
                 }
                 let count = text(866.0, y + step / 2.0 - 11.0, 86.0, format!("{}地域", o.geos.len())).bold();
-                page.add(if is_kpi { count.color(Color::Red) } else { count });
+                page.add(if red { count.color(Color::Red) } else { count });
             }
             let below = 176.0 + step * part.len() as f64 + 4.0;
             page.add(text(196.0, below, 660.0, format!("地域番号（1〜{}）", w.geos)).small());
@@ -583,7 +637,8 @@ fn check_row(c: &Check, w: &Words) -> Vec<String> {
     vec![name.into(), status.into(), result, limit.into(), meaning.into()]
 }
 
-fn accuracy(series: &TimeSeries, w: &Words) -> Page {
+fn accuracy(d: &Data, w: &Words) -> Page {
+    let series = &d.time_series;
     let days = &series.dates;
     let every = w.every();
     let title = format!("推定と実績のずれは、{every}の平均で{}", percent(series.accuracy.national.mape, 1));
@@ -595,7 +650,7 @@ fn accuracy(series: &TimeSeries, w: &Words) -> Page {
     };
     let unit = format!("{unit}{}", if w.revenue { w.currency.as_str() } else { "" });
     let lead = if unit.is_empty() { String::new() } else { format!("（{unit}）") };
-    let lead = format!("{every}ごとの{}{lead}。灰色が実績、朱がモデルの推定。", w.outcome());
+    let lead = format!("{every}ごとの{}{lead}。灰色の太い線が実績、朱がモデルの推定。", w.outcome());
     let mut page = Page::new("信頼性", "推定と実績", title, lead);
     let start = page.items.len();
     let marks = ticks(max);
@@ -616,8 +671,9 @@ fn accuracy(series: &TimeSeries, w: &Words) -> Page {
         page.add(text(x, 610.0, 90.0, label).small());
     }
     let line = |of: fn(&Day) -> f64| path(days.iter().enumerate().map(|(i, d)| (x(i), y(of(d)))));
-    page.line(line(|d| d.actual), Color::Mid, 1.5);
-    page.line(line(|d| d.expected.mean), Color::Red, 2.5);
+    // The two may be almost the same.
+    page.line(line(|d| d.actual), Color::Mid, 5.0);
+    page.line(line(|d| d.expected.mean), Color::Red, 1.75);
     let values = |of: fn(&Day) -> f64| days.iter().map(|d| (of(d) / by * 100.0).round() / 100.0).collect();
     let label = |name: &str| if unit.is_empty() { name.to_string() } else { format!("{name}（{unit}）") };
     page.chart = (days.len() > 1).then(|| Chart {
@@ -626,8 +682,8 @@ fn accuracy(series: &TimeSeries, w: &Words) -> Page {
         name: format!("{every}ごとの{}", w.outcome()),
         dates,
         series: vec![
-            (label("実績"), Color::Mid, 1.5, values(|d| d.actual)),
-            (label("モデル"), Color::Red, 2.5, values(|d| d.expected.mean)),
+            (label("実績"), Color::Mid, 5.0, values(|d| d.actual)),
+            (label("モデル"), Color::Red, 1.75, values(|d| d.expected.mean)),
         ],
         max: top / by,
         step: marks.get(1).map_or(top, |t| *t) / by,
@@ -639,7 +695,14 @@ fn accuracy(series: &TimeSeries, w: &Words) -> Page {
         page.add(text(1138.0, actual.min(model + 24.0) + up, 94.0, "実績").bold().color(Color::Sub));
         page.add(text(1138.0, model.min(actual + 24.0) + down, 94.0, "モデル").bold().color(Color::Red));
     }
-    page.note(format!("線はモデルの推定の平均。90%区間は平均的な水準についての幅で、{every}ごとの偶然のばらつきを含まないため、描いていない。"));
+    let loose = if sections(d, w).1 {
+        format!(
+            "時間の区切りが{every}ごとにあるので、全国の合計は合いやすい。ずれの小ささは、予測の正しさを示さない。"
+        )
+    } else {
+        String::new()
+    };
+    page.note(format!("{loose}線はモデルの推定の平均。90%区間は平均的な水準についての幅で、{every}ごとの偶然のばらつきを含まないため、描いていない。"));
     page
 }
 
@@ -739,15 +802,19 @@ fn contributions(c: &Channels, w: &Words) -> Page {
             page.add(text(RIGHT - wide, 556.0, wide, label).bold().right());
         }
     }
-    let overlap = order
-        .windows(2)
-        .take(n.saturating_sub(1))
-        .any(|p| p[1].incremental_outcome.ci_high > p[0].incremental_outcome.ci_low);
-    let overlap = if overlap {
-        "チャネルどうしの推定の幅は重なっているので、順位が入れ替わる可能性がある。"
-    } else {
-        ""
-    };
+    let ranked: Vec<Stat> = order.iter().map(|p| p.incremental_outcome).collect();
+    let tied: Vec<String> = ties(&ranked)
+        .into_iter()
+        .filter(|t| t.start < n)
+        .map(|t| {
+            if t.len() == order.len() {
+                return "どのチャネルも、推定の幅がほかと重なるので、順位は入れ替わる可能性がある。".into();
+            }
+            let who = w.who(order[t].iter().map(|p| p.channel.as_str()));
+            format!("{who}は、推定の幅が重なるので、その中の順位は入れ替わる可能性がある。")
+        })
+        .collect();
+    let overlap = tied.concat();
     let free = match &c.organic[..] {
         [] => String::new(),
         [o] => format!(
@@ -772,7 +839,7 @@ fn efficiency(c: &Channels, w: &Words, out: &mut Vec<Page>) {
             paid.iter().filter(|p| p.mroi.as_ref().is_some_and(test)).collect()
         };
         let (low, high) = (of(|s| s.ci_high < 1.0), of(|s| s.ci_low > 1.0));
-        let next = format!("次の{one}が生む{}（mROI）", w.outcome());
+        let next = format!("{}が生む{}（mROI）", w.next_one(), w.outcome());
         let about = |ps: &[&Paid], edge: fn(&Stat) -> f64, side: &str, end: &str| match ps {
             [p] => p.mroi.map_or(String::new(), |s| {
                 format!("{next}は平均{}で、推定の幅の{side}でも{}。", w.rate(s.mean), w.rate(edge(&s)))
@@ -793,7 +860,7 @@ fn efficiency(c: &Channels, w: &Words, out: &mut Vec<Page>) {
             )
         } else {
             (
-                format!("次の{one}で元が取れるかは、まだ言い切れない"),
+                format!("{}で元が取れるかは、まだ言い切れない", w.next_one()),
                 format!("{next}の推定の幅が、どのチャネルも{one}をまたぐ。"),
             )
         }
@@ -821,8 +888,7 @@ fn efficiency(c: &Channels, w: &Words, out: &mut Vec<Page>) {
         let mut page = Page::new("効率", numbered("図", k, n_pages), title.clone(), lead.clone());
         let step = (440.0 / part.len() as f64).min(138.0);
         let bottom = 160.0 + step * part.len() as f64;
-        let marks: Vec<_> =
-            ticks(max).iter().map(|t| (x(*t), if *t == 0.0 { "0".into() } else { w.rate(*t) })).collect();
+        let marks: Vec<_> = ticks(max).iter().map(|t| (x(*t), w.rate_tick(*t))).collect();
         grid(&mut page, &marks, 150.0, bottom);
         if w.revenue && max > 1.0 {
             page.line(vec![(x(1.0), 140.0), (x(1.0), bottom)], Color::Ink, 2.0);
@@ -841,7 +907,7 @@ fn efficiency(c: &Channels, w: &Words, out: &mut Vec<Page>) {
             let y = y + (step - 78.0) / 2.0;
             let red = named.contains(&p.channel.as_str());
             page.add(text(LEFT, y + 27.0, 140.0, w.short(&p.channel, 17.0, 140.0)).size(17.0).bold());
-            let next = if w.revenue { format!("次の{one}") } else { "次の1件".into() };
+            let next = if w.revenue { w.next_one() } else { "次の1件".into() };
             for (i, s) in [Some(p.rate(w)), p.next(w)].into_iter().enumerate() {
                 let y = y + 50.0 * i as f64;
                 let (color, band) = match (i, red) {
@@ -872,8 +938,9 @@ fn efficiency(c: &Channels, w: &Words, out: &mut Vec<Page>) {
         }
         let beyond = if high > max { "→は、帯が図の外まで続くことを示す。" } else { "" };
         page.note(format!(
-            "縦線は推定の平均、帯は90%区間。予算を増やすか減らすかは「次の{}」で決める。{beyond}",
-            if w.revenue { one.as_str() } else { "1件" }
+            "縦線は推定の平均、帯は90%区間。予算を増やすか減らすかは「{}」で決める。{}{beyond}",
+            if w.revenue { w.next_one() } else { "次の1件".into() },
+            linear(part.iter().map(|p| p.channel.as_str()), w)
         ));
         out.push(page);
     }
@@ -911,7 +978,7 @@ fn efficiency(c: &Channels, w: &Words, out: &mut Vec<Page>) {
     let mut rows: Vec<_> = paid.iter().map(|p| row(p, w.name(&p.channel))).collect();
     rows.push(row(total, "合計".into()));
     let (now, next) = if w.revenue {
-        ("ROI（これまでの平均）".to_string(), format!("mROI（次の{one}）"))
+        ("ROI（これまでの平均）".to_string(), format!("mROI（{}）", w.next_one()))
     } else {
         ("1件あたりの費用".to_string(), "次の1件の費用".to_string())
     };
@@ -933,7 +1000,10 @@ fn efficiency(c: &Channels, w: &Words, out: &mut Vec<Page>) {
     for (k, table) in tables.into_iter().enumerate() {
         let mut page = Page::new("効率", numbered("表", k, n), title.clone(), lead.clone());
         page.add(table);
-        page.note("かっこ内は90%区間。合計の「次の」値は、チャネルへの配り方で変わるため出していない。");
+        page.note(format!(
+            "かっこ内は90%区間。合計の「次の」値は、チャネルへの配り方で変わるため出していない。{}",
+            linear(paid.iter().map(|p| p.channel.as_str()), w)
+        ));
         out.push(page);
     }
 }
@@ -962,14 +1032,16 @@ fn response(d: &Data, w: &Words, out: &mut Vec<Page>) {
         let points = || part.iter().flat_map(|c| &c.points);
         let most = points().filter_map(|p| p.0).fold(0.0, f64::max).max(f64::MIN_POSITIVE);
         let top = points().map(|p| p.1.ci_high).fold(0.0, f64::max).max(f64::MIN_POSITIVE);
+        // The figures fill the page, however many they are.
+        let wide = (1114.0 - 62.0 * (part.len() - 1) as f64) / part.len() as f64;
         for (k, c) in part.iter().enumerate() {
-            let x0 = 96.0 + 392.0 * k as f64;
-            let x = |v: f64| x0 + 330.0 * v / most;
+            let x0 = 96.0 + (wide + 62.0) * k as f64;
+            let x = |v: f64| x0 + wide * v / most;
             let y = |v: f64| 580.0 - 400.0 * v.max(0.0) / top;
-            page.add(text(x0, 136.0, 330.0, w.short(&c.channel, 18.0, 330.0)).size(18.0).bold());
+            page.add(text(x0, 136.0, wide, w.short(&c.channel, 18.0, wide)).size(18.0).bold());
             for t in ticks(top) {
                 page.line(
-                    vec![(x0, y(t)), (x0 + 330.0, y(t))],
+                    vec![(x0, y(t)), (x0 + wide, y(t))],
                     if t == 0.0 { Color::Ink } else { Color::Pale },
                     1.0,
                 );
@@ -996,16 +1068,19 @@ fn response(d: &Data, w: &Words, out: &mut Vec<Page>) {
             let (at_x, at_y) = line[half];
             page.line(vec![(at_x, at_y - 9.0), (at_x, y(0.0))], Color::Red, 2.0);
             let label = format!("今 {}", w.money(now(c)));
-            let wide = text_width(&label, 14.0) + 4.0;
-            let at = if at_x + 7.0 + wide <= x0 + 330.0 { at_x + 7.0 } else { at_x - 7.0 - wide };
-            page.add(text(at, y(0.0) - 26.0, wide, label).size(14.0).bold().color(Color::Red));
+            let long = text_width(&label, 14.0) + 4.0;
+            let at = if at_x + 7.0 + long <= x0 + wide { at_x + 7.0 } else { at_x - 7.0 - long };
+            page.add(text(at, y(0.0) - 26.0, long, label).size(14.0).bold().color(Color::Red));
         }
         let equal = if w.revenue {
             "細い破線は広告費と同額の線で、それより上なら広告費を回収できている。"
         } else {
             ""
         };
-        page.note(format!("実線は過去の広告費まで、破線はその2倍までの見込み。帯は90%区間。{equal}"));
+        page.note(format!(
+            "実線は過去の広告費まで、破線はその2倍までの見込み。帯は90%区間。{equal}{}",
+            linear(part.iter().map(|c| c.channel.as_str()), w)
+        ));
         out.push(page);
     }
 }
@@ -1029,8 +1104,7 @@ fn frequency(c: &FrequencyCurve, view: String, channels: &Channels, w: &Words) -
     let y = |v: f64| 580.0 - 420.0 * v.max(0.0) / top;
     for t in ticks(top) {
         page.line(vec![(96.0, y(t)), (816.0, y(t))], if t == 0.0 { Color::Ink } else { Color::Pale }, 1.0);
-        let label = if t == 0.0 { "0".into() } else { w.rate(t) };
-        page.add(text(8.0, y(t) - 10.0, 80.0, label).small().right());
+        page.add(text(8.0, y(t) - 10.0, 80.0, w.rate_tick(t)).small().right());
     }
     let step = ((last - first) / 6.0).ceil().max(1.0);
     let marks = (0..).map(|i| first.ceil() + step * i as f64).take_while(|v| *v <= last);
@@ -1261,8 +1335,8 @@ fn optimization(b: &Budget, asked: &Asked, w: &Words, out: &mut Vec<Page>) {
         let mut notes = vec![];
         if below {
             let body = format!(
-                "提案どおりに配っても、次の{}が生む{}は、どのチャネルも平均で{}を下回る。",
-                w.one(),
+                "提案どおりに配っても、{}が生む{}は、どのチャネルも平均で{}を下回る。",
+                w.next_one(),
                 w.outcome(),
                 w.one()
             );
@@ -1327,15 +1401,14 @@ fn optimization(b: &Budget, asked: &Asked, w: &Words, out: &mut Vec<Page>) {
 fn settings(d: &Data, w: &Words, out: &mut Vec<Page>) {
     let model = &d.spec["model"];
     let sampling = |key: &str| d.sampling[key].as_f64().map_or("–".into(), commas);
-    let knots = match &model["knots"] {
-        Value::Object(o) if o.contains_key("count") => o["count"].to_string(),
-        Value::Object(o) => o
-            .values()
-            .next()
-            .and_then(Value::as_array)
-            .map_or("–".into(), |a| format!("{}（時期を指定）", a.len())),
-        _ => "既定".into(),
+    let (n_sections, by_date) = sections(d, w);
+    let how = match &model["knots"] {
+        Value::Object(o) if !o.contains_key("count") => "（時期を指定）".into(),
+        _ if by_date => format!("（{}ごと）", w.every()),
+        _ if n_sections == 1 => "（時期による変化なし）".into(),
+        _ => String::new(),
     };
+    let knots = format!("{n_sections}{how}");
     let decay = match model["adstock_decay"].as_array().map(|a| a.iter().any(|x| *x != a[0])) {
         Some(true) => "減衰はチャネルごと",
         _ if model["adstock_decay"][0] == "binomial" => "二項で減衰",
@@ -1406,5 +1479,21 @@ fn prior(value: &Value, revenue: bool) -> String {
         None | Some([]) => "既定（KPIに合わせて計算）".into(),
         Some([p]) => one(p).unwrap_or_else(|| "–".into()),
         Some(_) => "チャネルごとに指定".into(),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::single_range_in_vec_init)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_overlapping_channels_are_tied() {
+        let stat = |ci_low, ci_high| Stat { mean: (ci_low + ci_high) / 2.0, ci_low, ci_high };
+        let first_alone = [stat(93.0, 106.0), stat(68.0, 86.0), stat(55.0, 84.0), stat(46.0, 90.0)];
+        assert_eq!(ties(&first_alone), vec![1..4]);
+        // The last reaches the first, though its neighbor does not.
+        assert_eq!(ties(&[stat(9.0, 11.0), stat(7.0, 8.0), stat(2.0, 10.0)]), vec![0..3]);
+        assert_eq!(ties(&[stat(5.0, 6.0), stat(3.0, 4.0)]), []);
     }
 }

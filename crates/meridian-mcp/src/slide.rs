@@ -321,7 +321,9 @@ pub fn ticks(max: f64) -> Vec<f64> {
     let power = 10f64.powf((max / 5.0).log10().floor());
     let step = [1.0, 2.0, 2.5, 5.0, 10.0].map(|s| s * power).into_iter().find(|s| max / s < 6.0);
     let step = step.unwrap_or(10.0 * power);
-    (0..=(max / step) as usize).map(|i| i as f64 * step).collect()
+    // 6 times 0.1 is not 0.6.
+    let round = |x: f64| format!("{x:.10e}").parse().unwrap_or(x);
+    (0..=(max / step) as usize).map(|i| round(i as f64 * step)).collect()
 }
 
 /// For the debug build that the tests run: nothing leaves the page, titles take one line, and tables end above the remark.
@@ -378,6 +380,7 @@ mod tests {
     #[test]
     fn axes_and_names() {
         assert_eq!(ticks(3.4), [0.0, 1.0, 2.0, 3.0]);
+        assert_eq!(ticks(0.65), [0.0, 0.2, 0.4, 0.6]);
         assert_eq!(ticks(12.5e6).last(), Some(&12.5e6));
         assert_eq!(ticks(f64::NAN), [0.0]);
         assert_eq!(fit("認知動画", 15.0, 60.0), "認知動画");
