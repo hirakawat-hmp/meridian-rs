@@ -468,11 +468,20 @@ fn findings(paid: &[Paid], d: &Data, w: &Words) -> Vec<(String, String)> {
     out
 }
 
+/// A note for pages that the choice of geos does not change. Empty without one.
+fn about_all_geos(w: &Words) -> String {
+    if w.chosen_geos.is_empty() {
+        return String::new();
+    }
+    format!("この確認は、全{}地域が対象。", w.geos)
+}
+
 fn outliers(e: &Explored, w: &Words, out: &mut Vec<Page>) {
     let every = w.every();
     let title = outliers_title(&e.outliers, w);
     let checks = to_check(e, w);
     let national = w.geos == 1;
+    let about = about_all_geos(w);
     let lead = if national {
         format!("学習の前に行った確認。ふだんの動きから大きく離れた{every}の数を、項目ごとに数えた。")
     } else {
@@ -484,6 +493,7 @@ fn outliers(e: &Explored, w: &Words, out: &mut Vec<Page>) {
         page.add(no_outliers(e, w));
         page.add(text(976.0, 136.0, 256.0, "確かめること").size(18.0).bold());
         page.points(976.0, 172.0, 256.0, 152.0, &checks[..checks.len().min(3)]);
+        page.note(about);
         out.push(page);
         return;
     }
@@ -530,7 +540,7 @@ fn outliers(e: &Explored, w: &Words, out: &mut Vec<Page>) {
             let sizes = vec![vec![w.period(), n, commas(e.n_parameters as f64)]];
             let columns = [("期間", 360.0, false), ("データ点", 150.0, false), ("推定する値", 150.0, false)];
             page.add(Table { row_height: 36.0, ..Table::new(196.0, 560.0, &columns, sizes).size(16.0) });
-            page.note("地域番号は、データの並び順。");
+            page.note(format!("{about}地域番号は、データの並び順。"));
         }
         page.add(text(976.0, 136.0, 256.0, "確かめること").size(18.0).bold());
         page.points(976.0, 172.0, 256.0, 152.0, &checks[..checks.len().min(3)]);
@@ -581,10 +591,7 @@ fn health(d: &Data, w: &Words, out: &mut Vec<Page>) {
         ];
         let table = Table::new(LEFT, 136.0, &columns, rows).size(15.0).red(failed);
         page.add(table.pages(52.0, 500.0).swap_remove(0));
-        let mut note = String::new();
-        if !w.chosen_geos.is_empty() {
-            note = format!("この確認は、全{}地域が対象。", w.geos);
-        }
+        let mut note = about_all_geos(w);
         if let Some(other) = d.health.models.get(1).filter(|m| i == 0 && bad(m) == 0) {
             let n = other.health.checks.len();
             note += &format!(

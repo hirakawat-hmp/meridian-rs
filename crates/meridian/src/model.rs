@@ -263,7 +263,7 @@ pub const PARAMETERS: [&str; 23] = [
 
 #[derive(Debug, Clone)]
 pub struct Model {
-    pub(crate) data: InputData,
+    pub data: InputData,
     pub(crate) n_geos: usize,
     pub(crate) n_times: usize,
     pub(crate) n_media_times: usize,
