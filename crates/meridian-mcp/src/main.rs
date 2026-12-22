@@ -1,0 +1,25 @@
+//! Marketing mix modeling with the `meridian` engine, for Claude: an MCP server on stdio.
+//! `worker <run_id>` is the process that fits a model.
+
+mod dataset;
+mod error;
+mod fit;
+mod store;
+mod tools;
+
+fn main() -> std::process::ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [] => tools::serve().map_err(|e| e.to_string()),
+        ["worker", run_id] => fit::work(run_id).map_err(|e| e.to_string()),
+        _ => Err("usage: meridian-mcp [worker <run_id>]".to_string()),
+    };
+    // Standard output is for MCP messages alone.
+    match result {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}

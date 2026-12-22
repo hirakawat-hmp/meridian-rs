@@ -1,0 +1,446 @@
+//! The tools that Claude sees.
+
+use std::path::PathBuf;
+use std::time::Instant;
+
+use meridian::analysis::Scope;
+use meridian::data::Columns;
+use meridian::eda::{check_priors, explore};
+use meridian::health::review;
+use meridian::model::Model;
+use meridian::optimize::{Goal, Options, optimize};
+use meridian::sample::SampleSettings;
+use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::tool::ToolCallContext;
+use rmcp::handler::server::wrapper::Parameters;
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, ServerCapabilities, ServerConfig,
+};
+use rmcp::service::RequestContext;
+use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt, tool, tool_handler, tool_router};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::dataset::{self, Dataset};
+use crate::error::{Error, Result};
+use crate::fit::{self, Fitted, Spec, mediator_data};
+use crate::store::{Kind, Store, from_json};
+
+const INSTRUCTIONS: &str = "\
+Marketing mix modeling, all on this computer. Usual order: find_csv, preview_file, agree with the user on \
+the KPI and the role of each column, register_dataset, run_eda, agree on the model, fit_model, get_run until \
+it ends, get_results (kind health first: do not use results of a model that did not converge), then \
+optimize_budget. If data must be reshaped, write a CSV whose name starts with `meridian-` with a script and \
+pass its path. Never write data values into arguments.";
+
+#[derive(Clone)]
+struct Server {
+    router: ToolRouter<Self>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PreviewFile {
+    path: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RegisterDataset {
+    /// Name of the project, such as a client or brand. Made if there is none of that name.
+    project: String,
+    path: String,
+    /// What to call the dataset.
+    name: String,
+    mapping: Columns,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RunEda {
+    dataset_id: String,
+    #[serde(default)]
+    spec: Spec,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct FitModel {
+    dataset_id: String,
+    /// What to call the run and its model.
+    name: String,
+    #[serde(default)]
+    spec: Spec,
+    #[serde(default)]
+    sampling: SampleSettings,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RunId {
+    run_id: String,
+}
+
+/// First and last date of the data to use, as yyyy-mm-dd. Both are optional and inclusive.
+#[derive(Default, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+struct Period {
+    start: Option<String>,
+    end: Option<String>,
+}
+
+impl From<Period> for Scope {
+    fn from(p: Period) -> Self {
+        Scope { start: p.start, end: p.end, ..Scope::default() }
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum ResultKind {
+    /// Spend, contribution, ROI and marginal ROI by channel, and the baseline.
+    Channels,
+    /// Incremental outcome by channel at 0 to 2 times the past spend.
+    ResponseCurves,
+    /// ROI by frequency and the best frequency, for channels with reach and frequency.
+    Frequency,
+    /// ROI by channel, split into the effect through the brand metric and the rest.
+    FullFunnel,
+    /// Actual and expected outcome by date, and the accuracy.
+    TimeSeries,
+    /// Convergence and plausibility. Always of all dates.
+    Health,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct GetResults {
+    model_id: String,
+    kind: ResultKind,
+    #[serde(default)]
+    period: Period,
+}
+
+/// How far spend may move, as a fraction of the spend before optimization.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Bound {
+    /// Leave out for all channels that have no bound of their own.
+    channel: Option<String>,
+    max_decrease: f64,
+    max_increase: f64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct OptimizeBudget {
+    model_id: String,
+    /// Total to split. Give at most one of `budget`, `target_roi` and `target_mroi`; without
+    /// any, the past spend is split.
+    budget: Option<f64>,
+    /// Spend as much as keeps the total ROI at this value.
+    target_roi: Option<f64>,
+    /// Spend as much as keeps the marginal ROI at this value.
+    target_mroi: Option<f64>,
+    /// By default 0.3 both ways for a budget, and 1 for a target.
+    #[serde(default)]
+    bounds: Vec<Bound>,
+    #[serde(default)]
+    period: Period,
+    /// Also move channels with reach and frequency to their best frequency. True by default.
+    use_optimal_frequency: Option<bool>,
+    max_frequency: Option<f64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ListItems {
+    kind: Kind,
+    project_id: Option<String>,
+}
+
+#[tool_router(router = tool_router)]
+impl Server {
+    #[tool(
+        description = "Lists the newest CSV files that can be read: in the open project, the data folder and the inbox, and `meridian-*` ones in the downloads folder",
+        annotations(read_only_hint = true)
+    )]
+    fn find_csv(&self) -> CallToolResult {
+        answer(dataset::find)
+    }
+
+    #[tool(
+        description = "Shows the columns, their types and ranges, and the first rows of a CSV file",
+        annotations(read_only_hint = true)
+    )]
+    fn preview_file(&self, Parameters(args): Parameters<PreviewFile>) -> CallToolResult {
+        answer(|store| dataset::preview(&dataset::allowed(store, &args.path, "csv")?))
+    }
+
+    #[tool(
+        description = "Checks a CSV file with one row per geo and date and keeps a copy of it. If values have problems, nothing is registered and the problems are listed: correct the file and call again. For national data, leave geo and population out of the mapping"
+    )]
+    fn register_dataset(&self, Parameters(args): Parameters<RegisterDataset>) -> CallToolResult {
+        answer(|store| {
+            let path: PathBuf = dataset::allowed(store, &args.path, "csv")?;
+            dataset::register(store, &args.project, &path, &args.name, &args.mapping)
+        })
+    }
+
+    #[tool(
+        description = "Checks a dataset before the fit, for the given spec: correlations, variability, outliers, costs, and what the priors alone imply",
+        annotations(read_only_hint = true)
+    )]
+    fn run_eda(&self, Parameters(args): Parameters<RunEda>) -> CallToolResult {
+        answer(|store| {
+            let data = Dataset::load(store, &args.dataset_id)?.data()?;
+            let mut stages = vec![json!({ "model": "kpi" })];
+            let mut inputs = vec![(data, args.spec.model)];
+            if let Some(funnel) = args.spec.full_funnel {
+                stages.push(json!({ "model": funnel.mediator }));
+                inputs.push((mediator_data(&inputs[0].0, &funnel)?, funnel.model));
+            }
+            for (out, (data, spec)) in stages.iter_mut().zip(&inputs) {
+                let eda = explore(data, spec)?;
+                out["findings"] = to_json(&eda.findings);
+                out["n_data_points"] = json!(eda.n_data_points);
+                out["n_parameters"] = json!(eda.n_parameters);
+                // Without this the priors cannot be checked, and the findings tell why.
+                if let Ok(model) = Model::new(data, spec) {
+                    out["priors"] = to_json(&check_priors(&model, 500, 0)?);
+                }
+            }
+            Ok(json!({ "models": stages }))
+        })
+    }
+
+    #[tool(
+        description = "Starts to fit a model and returns its run_id at once. It takes from a minute to some tens of minutes and goes on if Claude is closed. One run at a time. Agree on the spec with the user first"
+    )]
+    fn fit_model(&self, Parameters(args): Parameters<FitModel>) -> CallToolResult {
+        answer(|store| fit::start(store, &args.dataset_id, &args.name, &args.spec, &args.sampling))
+    }
+
+    #[tool(
+        description = "Progress of a run and, once it has succeeded, its model_id and a summary",
+        annotations(read_only_hint = true)
+    )]
+    fn get_run(&self, Parameters(args): Parameters<RunId>) -> CallToolResult {
+        answer(|store| run_status(store, &args.run_id))
+    }
+
+    #[tool(description = "Stops a run that has not finished. Nothing of it is kept")]
+    fn cancel_run(&self, Parameters(args): Parameters<RunId>) -> CallToolResult {
+        answer(|store| {
+            store.db.execute("UPDATE runs SET cancel_requested = 1 WHERE id = ?1", [&args.run_id])?;
+            run_status(store, &args.run_id)
+        })
+    }
+
+    #[tool(
+        description = "Results of a model. Values come with a mean, a median and a 90% credible interval. Outcomes are revenue, or the KPI if revenue per KPI is unknown",
+        annotations(read_only_hint = true)
+    )]
+    fn get_results(&self, Parameters(args): Parameters<GetResults>) -> CallToolResult {
+        answer(|store| results(&Fitted::load(store, &args.model_id)?, args.kind, &args.period.into()))
+    }
+
+    #[tool(
+        description = "Splits a budget over the paid channels for the highest incremental outcome, or finds the spend that meets a target ROI. The split rests on mean response, so it comes without uncertainty of its own",
+        annotations(read_only_hint = true)
+    )]
+    fn optimize_budget(&self, Parameters(args): Parameters<OptimizeBudget>) -> CallToolResult {
+        answer(|store| {
+            let fitted = Fitted::load(store, &args.model_id)?;
+            let analyzer = fitted.analyzer()?;
+            let channels = analyzer.paid_channels();
+            Ok(to_json(&optimize(&analyzer, &options(args, &channels)?)?))
+        })
+    }
+
+    #[tool(
+        description = "Lists projects, datasets, runs or models, newest first",
+        annotations(read_only_hint = true)
+    )]
+    fn list_items(&self, Parameters(args): Parameters<ListItems>) -> CallToolResult {
+        answer(|store| Ok(json!({ "items": store.list(args.kind, args.project_id.as_deref())? })))
+    }
+}
+
+fn run_status(store: &Store, id: &str) -> Result<Value> {
+    store.active_run()?;
+    let sql = "SELECT r.status, r.phase, r.done, r.total, r.error, m.id, m.summary_json
+               FROM runs r LEFT JOIN models m ON m.run_id = r.id WHERE r.id = ?1";
+    let read = |r: &rusqlite::Row| {
+        let out = json!({
+            "status": r.get::<_, String>(0)?,
+            "phase": r.get::<_, Option<String>>(1)?,
+            "done": r.get::<_, i64>(2)?,
+            "total": r.get::<_, i64>(3)?,
+            "error": r.get::<_, Option<String>>(4)?,
+            "model_id": r.get::<_, Option<String>>(5)?,
+        });
+        Ok((out, r.get::<_, Option<String>>(6)?))
+    };
+    let (mut out, summary) = store.find("run", sql, id, read)?;
+    if let Some(summary) = summary {
+        out["summary"] = from_json(&summary)?;
+    }
+    Ok(out)
+}
+
+fn results(fitted: &Fitted, kind: ResultKind, scope: &Scope) -> Result<Value> {
+    let analyzer = fitted.analyzer()?;
+    Ok(match kind {
+        ResultKind::Channels => json!({
+            "paid": to_json(&analyzer.paid_metrics(scope, &vec![Default::default(); analyzer.paid_channels().len()])?),
+            "organic": to_json(&analyzer.organic_metrics(scope)?),
+            "baseline": to_json(&analyzer.baseline(scope)?),
+        }),
+        ResultKind::ResponseCurves => {
+            let multipliers: Vec<f64> = (0..=10).map(|i| f64::from(i) / 5.0).collect();
+            json!({ "curves": to_json(&analyzer.response_curves(scope, &multipliers)?) })
+        }
+        ResultKind::Frequency => {
+            let curves = analyzer.frequency_curves(scope, None)?;
+            if curves.is_empty() {
+                return Err(Error::invalid("no paid channel of this model has a frequency"));
+            }
+            json!({ "channels": to_json(&curves) })
+        }
+        ResultKind::FullFunnel => {
+            if fitted.mediator.is_none() {
+                return Err(Error::invalid("this model was fitted without `full_funnel`"));
+            }
+            json!({ "roi": to_json(&analyzer.roi_decomposition(scope)?) })
+        }
+        ResultKind::TimeSeries => json!({
+            "accuracy": to_json(&analyzer.predictive_accuracy(scope)?),
+            "dates": to_json(&analyzer.time_series(scope)?),
+        }),
+        ResultKind::Health => {
+            let mut models = vec![];
+            for (name, analyzer) in fitted.stages()? {
+                models.push(json!({ "model": name, "health": to_json(&review(&analyzer)?) }));
+            }
+            json!({ "models": models })
+        }
+    })
+}
+
+fn options(args: OptimizeBudget, channels: &[&str]) -> Result<Options> {
+    let goal = match (args.budget, args.target_roi, args.target_mroi) {
+        (budget, None, None) => Goal::FixedBudget(budget),
+        (None, Some(roi), None) => Goal::TargetRoi(roi),
+        (None, None, Some(mroi)) => Goal::TargetMroi(mroi),
+        _ => return Err(Error::invalid("give at most one of budget, target_roi and target_mroi")),
+    };
+    if let Some(name) = args.bounds.iter().flat_map(|b| &b.channel).find(|c| !channels.contains(&c.as_str()))
+    {
+        return Err(Error::invalid(format!("`{name}` is not a paid channel: {}", channels.join(", "))));
+    }
+    let default = if matches!(goal, Goal::FixedBudget(_)) { 0.3 } else { 1.0 };
+    let bound = |channel: &str, of: fn(&Bound) -> f64| {
+        let own = args.bounds.iter().find(|b| b.channel.as_deref() == Some(channel));
+        own.or(args.bounds.iter().find(|b| b.channel.is_none())).map_or(default, of)
+    };
+    Ok(Options {
+        goal,
+        max_decrease: Some(channels.iter().map(|c| bound(c, |b| b.max_decrease)).collect()),
+        max_increase: Some(channels.iter().map(|c| bound(c, |b| b.max_increase)).collect()),
+        optimize_frequency: args.use_optimal_frequency.unwrap_or(true),
+        max_frequency: args.max_frequency,
+        scope: args.period.into(),
+        ..Options::default()
+    })
+}
+
+fn to_json(value: &impl serde::Serialize) -> Value {
+    serde_json::to_value(value).expect("results have string keys")
+}
+
+/// Runs a tool. An error is a result as well, so that Claude can read it.
+fn answer(tool: impl FnOnce(&Store) -> Result<Value>) -> CallToolResult {
+    match Store::open().and_then(|store| tool(&store)) {
+        Ok(mut value) => {
+            shorten(&mut value);
+            CallToolResult::structured(value)
+        }
+        Err(e) => CallToolResult::structured_error(e.into_json()),
+    }
+}
+
+/// Rounds to 6 significant digits, or to whole numbers above that.
+fn shorten(value: &mut Value) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(shorten),
+        Value::Object(fields) => fields.values_mut().for_each(shorten),
+        Value::Number(n) if n.is_f64() => {
+            let x = n.as_f64().unwrap_or_default();
+            let digits = if x == 0.0 { 0 } else { (5 - x.abs().log10().floor() as i32).max(0) };
+            *value = match format!("{x:.*}", digits as usize).parse::<f64>() {
+                Ok(x) if digits == 0 && x.abs() < 1e15 => json!(x as i64),
+                Ok(x) => json!(x),
+                Err(_) => json!(x),
+            };
+        }
+        _ => {}
+    }
+}
+
+#[tool_handler(router = self.router)]
+impl ServerHandler for Server {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_instructions(INSTRUCTIONS)
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let started = Instant::now();
+        let tool = request.name.to_string();
+        let result = self.router.call(ToolCallContext::new(self, request, context)).await;
+        // Only names of our own are kept.
+        if self.router.get(&tool).is_some() {
+            let failed = |r: &CallToolResult| {
+                let kind = r.structured_content.as_ref().and_then(|c| c["error"].as_str().map(String::from));
+                (r.is_error == Some(true)).then(|| kind.unwrap_or("invalid_arguments".into()))
+            };
+            let error_kind = match &result {
+                Ok(CallToolResponse::Complete(r)) => failed(r),
+                Ok(_) => None,
+                Err(_) => Some("internal".into()),
+            };
+            // The result counts more than the record of it.
+            let recorded =
+                Store::open().and_then(|s| s.record_call(&tool, started.elapsed(), error_kind.as_deref()));
+            if let Err(e) = recorded {
+                eprintln!("the call was not recorded: {e}");
+            }
+        }
+        result
+    }
+}
+
+#[tokio::main]
+pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
+    let server = Server { router: Server::tool_router() };
+    server.serve(rmcp::transport::stdio()).await?.waiting().await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_are_shortened() {
+        let mut value = json!({ "a": [0.123456789, 1234567.89, 0.0, 3, f64::NAN], "b": -12.3456789 });
+        shorten(&mut value);
+        assert_eq!(value, json!({ "a": [0.123457, 1234568, 0, 3, null], "b": -12.3457 }));
+    }
+}

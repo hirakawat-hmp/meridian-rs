@@ -1,0 +1,236 @@
+//! Talks to the program as Claude does: JSON-RPC messages, one per line.
+
+use std::io::{BufRead, BufReader, Lines, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+struct Server {
+    child: Child,
+    input: ChildStdin,
+    output: Lines<BufReader<ChildStdout>>,
+    last_id: u64,
+}
+
+impl Server {
+    fn start(home: &Path) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_meridian-mcp"))
+            .env("MERIDIAN_HOME", home)
+            .env("MERIDIAN_DATA_DIR", data_dir())
+            .env_remove("CLAUDE_PROJECT_DIR")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = child.stdin.take().unwrap();
+        let output = BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut server = Server { child, input, output, last_id: 0 };
+        server.request(
+            "initialize",
+            json!({
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": { "name": "test", "version": "0" },
+            }),
+        );
+        server.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        server
+    }
+
+    fn send(&mut self, message: Value) {
+        writeln!(self.input, "{message}").unwrap();
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        self.last_id += 1;
+        let id = self.last_id;
+        self.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        loop {
+            let message: Value = serde_json::from_str(&self.output.next().unwrap().unwrap()).unwrap();
+            if message["id"] == id {
+                return message["result"].clone();
+            }
+        }
+    }
+
+    /// The result and whether it is an error.
+    fn call(&mut self, tool: &str, arguments: Value) -> (Value, bool) {
+        let result = self.request("tools/call", json!({ "name": tool, "arguments": arguments }));
+        let failed = result["isError"].as_bool().unwrap_or(false);
+        let content = result.get("structuredContent").unwrap_or(&result["content"][0]["text"]);
+        (content.clone(), failed)
+    }
+
+    fn ok(&mut self, tool: &str, arguments: Value) -> Value {
+        let (result, failed) = self.call(tool, arguments);
+        assert!(!failed, "{tool}: {result}");
+        result
+    }
+
+    fn error(&mut self, tool: &str, arguments: Value) -> Value {
+        let (result, failed) = self.call(tool, arguments);
+        assert!(failed, "{tool}: {result}");
+        result
+    }
+
+    fn wait(&mut self, run_id: &Value) -> Value {
+        let started = Instant::now();
+        loop {
+            let run = self.ok("get_run", json!({ "run_id": run_id }));
+            if run["status"] != "running" && run["status"] != "starting" {
+                return run;
+            }
+            assert!(started.elapsed() < Duration::from_secs(120), "{run}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn data_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../meridian/tests/data")
+}
+
+fn new_home(name: &str) -> PathBuf {
+    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&home);
+    home
+}
+
+fn channel(name: &str) -> Value {
+    json!({ "name": name, "media": format!("{name}_impression"), "spend": format!("{name}_spend") })
+}
+
+fn funnel_mapping() -> Value {
+    json!({
+        "geo": "geo", "time": "time", "population": "population",
+        "kpi": "conversions", "kpi_type": "non_revenue", "revenue_per_kpi": "revenue_per_conversion",
+        "controls": ["GenericGQV_control"],
+        "channels": (["PerformanceNative", "PerformanceDisplay", "AwarenessVideo"].map(channel)),
+        "organic_media": [{ "name": "Branded", "media": "BrandedGQV_control" }],
+    })
+}
+
+fn sampling(n_keep: usize) -> Value {
+    json!({ "n_chains": 2, "n_tune": 60, "n_keep": n_keep })
+}
+
+fn register(server: &mut Server) -> Value {
+    let path = data_dir().join("geo_full_funnel_data.csv");
+    let args = json!({ "project": "Demo", "path": path, "name": "Funnel", "mapping": funnel_mapping() });
+    server.ok("register_dataset", args)["dataset_id"].clone()
+}
+
+#[test]
+fn a_funnel_from_file_to_budget() {
+    let home = new_home("funnel");
+    let mut server = Server::start(&home);
+    let tools = server.request("tools/list", json!({}));
+    assert_eq!(tools["tools"].as_array().unwrap().len(), 10);
+
+    let files = server.ok("find_csv", json!({}));
+    let funnel = |f: &&Value| f["path"].as_str().unwrap().ends_with("geo_full_funnel_data.csv");
+    let path = files["files"].as_array().unwrap().iter().find(funnel).unwrap()["path"].clone();
+    let preview = server.ok("preview_file", json!({ "path": path }));
+    assert_eq!(preview["first_rows"].as_array().unwrap().len(), 5);
+    assert!(
+        preview["columns"].as_array().unwrap().iter().any(|c| c["name"] == "time" && c["type"] == "date")
+    );
+
+    let dataset_id = register(&mut server);
+    let spec = json!({ "full_funnel": { "mediator": "Branded", "channels": ["AwarenessVideo"] } });
+    let eda = server.ok("run_eda", json!({ "dataset_id": dataset_id, "spec": spec }));
+    assert_eq!(eda["models"][1]["model"], "Branded");
+    assert!(eda["models"][1]["priors"]["contributions"][0][1].is_number(), "{eda}");
+
+    let args = json!({ "dataset_id": dataset_id, "name": "First", "spec": spec, "sampling": sampling(40) });
+    let run_id = server.ok("fit_model", args.clone())["run_id"].clone();
+    let busy = server.error("fit_model", args);
+    assert_eq!((&busy["error"], &busy["run_id"]), (&json!("busy"), &run_id));
+    // The fit goes on without the server that started it.
+    drop(server);
+    let mut server = Server::start(&home);
+    let run = server.wait(&run_id);
+    assert_eq!(run["status"], "succeeded", "{run}");
+    assert_eq!(run["done"], run["total"]);
+    let model_id = &run["model_id"];
+
+    for kind in ["channels", "response_curves", "full_funnel", "time_series", "health"] {
+        server.ok("get_results", json!({ "model_id": model_id, "kind": kind }));
+    }
+    let split = server.ok("get_results", json!({ "model_id": model_id, "kind": "full_funnel" }));
+    let split = &split["roi"][2];
+    let mean = |part: &str| split[part]["mean"].as_f64().unwrap();
+    assert_ne!(mean("indirect"), 0.0);
+    assert!((mean("indirect") + mean("remaining") - mean("total")).abs() < 1e-4, "{split}");
+    // The summary counts the whole funnel too.
+    assert_eq!(run["summary"]["roi"][2]["mean"], split["total"]["mean"]);
+    let none = server.error("get_results", json!({ "model_id": model_id, "kind": "frequency" }));
+    assert_eq!(none["error"], "invalid_input");
+
+    let bounds = json!([{ "max_decrease": 0.5, "max_increase": 0.5 },
+        { "channel": "AwarenessVideo", "max_decrease": 0, "max_increase": 0 }]);
+    let budget = server.ok("optimize_budget", json!({ "model_id": model_id, "bounds": bounds }));
+    let spend = |when: &str, m: usize| budget[when][m]["spend"].clone();
+    assert_eq!(spend("before", 2), spend("after", 2));
+    assert_ne!(spend("before", 0), spend("after", 0));
+    let both = json!({ "model_id": model_id, "budget": 1, "target_roi": 1 });
+    assert_eq!(server.error("optimize_budget", both)["error"], "invalid_input");
+
+    let models = server.ok("list_items", json!({ "kind": "models" }));
+    assert_eq!(&models["items"][0]["id"], model_id);
+    let db = rusqlite::Connection::open(home.join("meridian.db")).unwrap();
+    let count = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!(count("SELECT count(*) FROM tool_calls WHERE error_kind = 'busy'"), 1);
+    assert_eq!(count("SELECT count(*) FROM tool_calls WHERE tool = 'optimize_budget'"), 2);
+}
+
+#[test]
+fn a_run_can_be_cancelled_or_die() {
+    let home = new_home("cancel");
+    let mut server = Server::start(&home);
+    let dataset_id = register(&mut server);
+    let args = json!({ "dataset_id": dataset_id, "name": "Long", "sampling": sampling(1_000_000) });
+    let run_id = server.ok("fit_model", args)["run_id"].clone();
+    server.ok("cancel_run", json!({ "run_id": run_id }));
+    assert_eq!(server.wait(&run_id)["status"], "cancelled");
+
+    // As if the computer had been switched off.
+    let db = rusqlite::Connection::open(home.join("meridian.db")).unwrap();
+    db.execute("UPDATE runs SET status = 'running'", []).unwrap();
+    assert_eq!(server.ok("get_run", json!({ "run_id": run_id }))["status"], "interrupted");
+}
+
+#[test]
+fn bad_input_is_explained() {
+    let home = new_home("bad");
+    let mut server = Server::start(&home);
+    let outside = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    assert_eq!(server.error("preview_file", json!({ "path": outside }))["error"], "not_allowed");
+    assert_eq!(server.error("preview_file", json!({ "path": "/none.csv" }))["error"], "not_found");
+    assert_eq!(server.error("get_run", json!({ "run_id": "none" }))["error"], "not_found");
+    let wrong =
+        server.error("fit_model", json!({ "dataset_id": "none", "name": "x", "spec": { "knots": 1 } }));
+    assert!(wrong.to_string().contains("unknown field `knots`"), "{wrong}");
+
+    let csv = "date,sales,tv,tv_cost\n2024-01-01,10,1,5\n2024/01/08,-1,\"1,000\",5\n2024-01-01,3,2,\n";
+    let path = home.join("inbox/bad.csv");
+    std::fs::write(&path, csv).unwrap();
+    let mapping = json!({ "time": "date", "kpi": "sales", "kpi_type": "revenue",
+        "channels": [{ "name": "TV", "media": "tv", "spend": "tv_cost" }] });
+    let args = json!({ "project": "Demo", "path": path, "name": "Bad", "mapping": mapping });
+    let result = server.error("register_dataset", args);
+    let found: Vec<_> =
+        result["problems"].as_array().unwrap().iter().map(|p| (&p["row"], &p["column"])).collect();
+    let expected = json!([[3, "date"], [3, "sales"], [3, "tv"], [4, "date"], [4, "tv_cost"]]);
+    assert_eq!(json!(found), expected, "{result}");
+    assert_eq!(server.ok("list_items", json!({ "kind": "projects" }))["items"], json!([]));
+}

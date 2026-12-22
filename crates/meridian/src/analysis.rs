@@ -177,6 +177,12 @@ pub struct Decomposition {
     pub total: Stat,
 }
 
+/// From 1 to below `highest`, as in Meridian.
+pub(crate) fn frequency_grid(highest: f64) -> Vec<f64> {
+    let n_steps = ((highest - 1.0) / 0.1).ceil().max(1.0) as usize;
+    (0..n_steps).map(|i| 1.0 + i as f64 * 0.1).collect()
+}
+
 pub struct Analyzer<'a> {
     pub(crate) model: &'a Model,
     pub(crate) chain_lengths: Vec<usize>,
@@ -205,6 +211,10 @@ impl<'a> Analyzer<'a> {
             return Err("the draws are empty or from another model".into());
         }
         Ok(Analyzer { model, chain_lengths, draws, mediators: vec![] })
+    }
+
+    pub fn paid_channels(&self) -> Vec<&'a str> {
+        self.model.data.channels.iter().map(|c| c.name.as_str()).collect()
     }
 
     /// Adds the model of a brand-equity variable: its KPI is what this model has as the
@@ -438,10 +448,7 @@ impl<'a> Analyzer<'a> {
         let highest = with_frequency.clone().flat_map(|(_, f)| f).fold(0.0, |a: f64, f| a.max(*f));
         let grid = match grid {
             Some(grid) => grid.to_vec(),
-            None => {
-                let n_steps = ((highest - 1.0) / 0.1).ceil().max(1.0) as usize;
-                (0..n_steps).map(|i| 1.0 + i as f64 * 0.1).collect()
-            }
+            None => frequency_grid(highest),
         };
         if grid.is_empty() || grid.iter().any(|f| !f.is_finite() || *f <= 0.0) {
             return Err("frequencies must be greater than 0".into());

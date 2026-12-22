@@ -4,7 +4,7 @@
 use serde::Serialize;
 
 use crate::Result;
-use crate::analysis::{Analyzer, PaidMetrics, Scenario, Scope};
+use crate::analysis::{Analyzer, PaidMetrics, Scenario, Scope, frequency_grid};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Goal {
@@ -31,6 +31,8 @@ pub struct Options {
     pub tolerance: f64,
     /// Also move channels that have a frequency to their best one.
     pub optimize_frequency: bool,
+    /// The highest frequency to consider. `None` is the highest in the data.
+    pub max_frequency: Option<f64>,
 }
 
 impl Default for Options {
@@ -43,6 +45,7 @@ impl Default for Options {
             max_increase: None,
             tolerance: 1e-4,
             optimize_frequency: true,
+            max_frequency: None,
         }
     }
 }
@@ -123,7 +126,8 @@ pub fn optimize(analyzer: &Analyzer, options: &Options) -> Result<Optimization> 
     let mut frequency = vec![None; past.len()];
     if options.optimize_frequency {
         let channels = &analyzer.model.data.channels;
-        for curve in analyzer.frequency_curves(scope, None)? {
+        let grid = options.max_frequency.map(frequency_grid);
+        for curve in analyzer.frequency_curves(scope, grid.as_deref())? {
             let m = channels.iter().position(|c| c.name == curve.channel).ok_or("unknown channel")?;
             frequency[m] = Some(curve.optimal);
         }
