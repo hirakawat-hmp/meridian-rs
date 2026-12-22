@@ -8,8 +8,6 @@ its priors and its results follow Meridian. How to use it differs.
 
 If the documentation recommends one of these, say that it is not available here.
 
-*   `CalibrationBuilder`. The result of an experiment can still be set by hand as
-    a prior on the ROI, with `roi_calibration` for its dates.
 *   Budgets over several models
 *   Meridian GeoX, Scenario Planner in Looker Studio, and loading models saved
     by the Python package
@@ -20,6 +18,7 @@ If the documentation recommends one of these, say that it is not available here.
 | :--- | :--- |
 | `DataFrameInputDataBuilder`, `CoordToColumns` | `register_dataset` |
 | `ModelSpec`, `PriorDistribution` | `spec` of `run_eda` and `fit_model` |
+| `CalibrationBuilder` | `prior_from_experiments`, one channel at a time. Results of Meridian GeoX are passed as numbers. |
 | `sample_prior`, `MeridianEDA` | `run_eda` |
 | `sample_posterior` | `fit_model`, `get_run` |
 | `ModelReviewer` | `get_results`, kind `health` |

@@ -127,4 +127,24 @@ dates still count.
     paid channels have another type. Set them.
 *   Channels without an ROI prior are left out of the ROI checks of `health`.
 *   Kinds: `fixed`, `normal`, `half_normal`, `log_normal`, `shifted_log_normal`,
-    `uniform`, `truncated_normal`, `beta`.
+    `uniform`, `truncated_normal`, `beta`, `gamma`.
+
+## Experiments
+
+`prior_from_experiments` turns the results of one or more experiments on a paid
+channel into its `roi_m` prior.
+
+*   Ask for the estimate and its standard error, the spend and the dates. With a
+    confidence interval of 95% only, the standard error is its width / 3.92.
+*   `estimate` is per unit of spend. If the report gives the total effect, divide
+    it and its standard error by the spend. With conversions rather than
+    revenue, `kpi_type` is `non_revenue`; the average revenue per KPI of the
+    data converts it.
+*   The standard error grows for experiments that are old, that ended before the
+    effect did, or that ran at another level of spend per day. Show the user the
+    adjusted ROI and standard error next to the original ones.
+*   Put the prior in the place of the channel in `roi_m`, and give the default to
+    the others: `{"log_normal": {"mu": 0.2, "sigma": 0.9}}`.
+*   It is a prior on the ROI of all dates. Do not add `roi_calibration` for the
+    same experiment.
+*   Needs revenue per KPI, or a KPI that is revenue.

@@ -58,11 +58,11 @@ Claudeに頼むだけで、CSVの確認、学習、予算の最適化、レポ�
 
 <sub>Mac(M1 Pro)のCPUで、どちらも4チェーン、保存は1チェーン1,000回。準備の計算は、本家が1,500回、こちらが1,000回と、本家のほうが500回多い設定です。1回ずつ別の時に測った値なので、目安です。</sub>
 
-本家の機能のうち、複数モデルの予算最適化、実験結果からの事前分布づくりなどには未対応です。一覧は [UPSTREAM.md](UPSTREAM.md) にあります。
+本家の機能のうち、複数モデルの予算最適化などには未対応です。一覧は [UPSTREAM.md](UPSTREAM.md) にあります。
 
 ## 使い方の詳細
 
-- ツール: `find_csv`、`preview_file`、`register_dataset`、`run_eda`、`fit_model`、`get_run`、`cancel_run`、`get_results`、`optimize_budget`、`create_report`、`create_eda_report`、`open_dashboard`、`list_items`
+- ツール: `find_csv`、`preview_file`、`register_dataset`、`run_eda`、`prior_from_experiments`、`fit_model`、`get_run`、`cancel_run`、`get_results`、`optimize_budget`、`create_report`、`create_eda_report`、`open_dashboard`、`list_items`
 - レポートは2種類。学習の結果(`create_report`)と、学習前のデータ確認(`create_eda_report`)。どちらも、ネットにつながらなくても開ける1つのHTMLと、同じページのPowerPointを作る
 - PowerPointは、文字、表、図形を編集できる。推定と実績のグラフは、Excelのデータが付いたPowerPointのグラフ。ほかのグラフは図形
 - 通貨と、チャネルなどの表示名を指定できる。レポートと管理画面はライトとダークを切り替えられ、最初はPCの設定に合わせる。印刷とPowerPointは常にライト

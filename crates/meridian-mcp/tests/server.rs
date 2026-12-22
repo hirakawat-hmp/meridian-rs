@@ -178,7 +178,7 @@ fn a_funnel_from_file_to_budget() {
     let home = new_home("funnel");
     let mut server = Server::start(&home);
     let tools = server.request("tools/list", json!({}));
-    assert_eq!(tools["tools"].as_array().unwrap().len(), 13);
+    assert_eq!(tools["tools"].as_array().unwrap().len(), 14);
 
     let files = server.ok("find_csv", json!({}));
     let funnel = |f: &&Value| f["path"].as_str().unwrap().ends_with("geo_full_funnel_data.csv");
@@ -194,6 +194,13 @@ fn a_funnel_from_file_to_budget() {
     let eda = server.ok("run_eda", json!({ "dataset_id": dataset_id, "spec": spec }));
     assert_eq!(eda["models"][1]["model"], "Branded");
     assert!(eda["models"][1]["priors"]["contributions"][0][1].is_number(), "{eda}");
+
+    let experiment = json!({ "estimate": 2, "standard_error": 0.6, "kpi_type": "revenue", "spend": 1000,
+        "start": "2022-06-06", "end": "2022-07-18" });
+    let args = json!({ "dataset_id": dataset_id, "channel": "AwarenessVideo", "experiments": [experiment] });
+    let prior = server.ok("prior_from_experiments", args)["prior"].clone();
+    let with_prior = json!({ "model": { "priors": { "roi_m": [prior] } } });
+    server.ok("run_eda", json!({ "dataset_id": dataset_id, "spec": with_prior }));
 
     let args = json!({ "dataset_id": dataset_id, "name": "First", "spec": spec, "sampling": sampling(40) });
     let run_id = server.ok("fit_model", args.clone())["run_id"].clone();
