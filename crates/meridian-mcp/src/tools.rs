@@ -48,7 +48,7 @@ const OVER_HTTP: &str = "
 
 This server is reached over HTTP and may run on another computer. It reads only its own inbox, so no path of \
 the user's computer works. For a new or reshaped CSV, call open_dashboard and ask the user to drop the file on a \
-page of the dashboard; find_csv then lists it. open_dashboard, create_report and create_eda_report return URLs: \
+page of the dashboard; find_csv then lists it. open_dashboard, create_report, create_eda_report and export_for_python return URLs: \
 give them to the user. template_path cannot be used. If the browser asks to sign in, any user name works, and the password is the token of \
 the server.";
 
@@ -256,6 +256,17 @@ pub struct CreateEdaReport {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct ExportForPython {
+    /// A fitted model, with its data, settings and draws. Either this or `dataset_id`.
+    pub model_id: Option<String>,
+    /// A dataset that is not fitted yet.
+    pub dataset_id: Option<String>,
+    /// As in run_eda. Only with `dataset_id`.
+    pub spec: Option<Spec>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct OpenDashboard {
     /// The project to show. All of them if left out.
     project_id: Option<String>,
@@ -399,6 +410,13 @@ impl Server {
     )]
     fn create_eda_report(&self, Parameters(args): Parameters<CreateEdaReport>) -> CallToolResult {
         answer(|store| report::create_eda(store, args))
+    }
+
+    #[tool(
+        description = "Writes a model, or a dataset before the fit, as a file that Google's Python package reads, to look at the data and the results there without fitting again. A full funnel gives one file for each of its two models, and Python knows no link between them. In Python 3.10 or later: `pip install \"google-meridian[schema]==2.3.0\"`, then `from meridian.schema.serde import meridian_serde` and `mmm = meridian_serde.load_meridian(path)`. `mmm.input_data` has the data, and `Analyzer`, `Summarizer` and the rest take `mmm` as usual"
+    )]
+    fn export_for_python(&self, Parameters(args): Parameters<ExportForPython>) -> CallToolResult {
+        answer(|store| report::export(store, args))
     }
 
     #[tool(

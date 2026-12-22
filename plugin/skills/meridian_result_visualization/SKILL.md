@@ -60,4 +60,6 @@ A skill for explaining a fitted model and writing its report.
     PowerPoint file, whose texts, tables and shapes can be edited. They hold the
     results, but neither the CSV nor the draws.
 *   For the data before the fit, call `create_eda_report` instead.
+*   If the user wants to go on in Python, call `export_for_python` and show how
+    to load the file.
 *   To change its look or its chapters, see [report.md](references/report.md).

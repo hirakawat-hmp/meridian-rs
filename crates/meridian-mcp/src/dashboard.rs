@@ -384,19 +384,27 @@ async fn report(Path((id, file)): Path<(String, String)>) -> Response {
     let read = |store: &Store| {
         // Only names from the list, so that no path can lead elsewhere.
         let reports = store.list(Kind::Reports, Some(&id))?;
-        let path = store.home.join("reports").join(&file);
-        if !reports.iter().any(|r| [&r["path"], &r["pptx_path"]].contains(&&json!(path))) {
+        let folder = store.home.join("reports");
+        let path = folder.join(&file);
+        let is_export = file.ends_with(".binpb")
+            && fs::read_dir(folder)?.any(|entry| entry.is_ok_and(|e| e.file_name() == file.as_str()));
+        if !is_export && !reports.iter().any(|r| [&r["path"], &r["pptx_path"]].contains(&&json!(path))) {
             return Err(Error::new("not_found", "there is no such report"));
         }
         Ok(fs::read(path)?)
     };
     match Store::open().and_then(|store| read(&store)) {
-        Ok(pptx) if file.ends_with(".pptx") => {
-            let kind = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
-            ([(header::CONTENT_TYPE, kind), (header::CONTENT_DISPOSITION, "attachment")], pptx)
+        Ok(html) if file.ends_with(".html") => {
+            ([(header::CONTENT_SECURITY_POLICY, REPORT_POLICY)], Html(html)).into_response()
+        }
+        Ok(other) => {
+            let kind = match file.ends_with(".pptx") {
+                true => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                false => "application/octet-stream",
+            };
+            ([(header::CONTENT_TYPE, kind), (header::CONTENT_DISPOSITION, "attachment")], other)
                 .into_response()
         }
-        Ok(html) => ([(header::CONTENT_SECURITY_POLICY, REPORT_POLICY)], Html(html)).into_response(),
         Err(e) => (status(&e), e.message).into_response(),
     }
 }

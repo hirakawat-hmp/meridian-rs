@@ -178,7 +178,7 @@ fn a_funnel_from_file_to_budget() {
     let home = new_home("funnel");
     let mut server = Server::start(&home);
     let tools = server.request("tools/list", json!({}));
-    assert_eq!(tools["tools"].as_array().unwrap().len(), 14);
+    assert_eq!(tools["tools"].as_array().unwrap().len(), 15);
 
     let files = server.ok("find_csv", json!({}));
     let funnel = |f: &&Value| f["path"].as_str().unwrap().ends_with("geo_full_funnel_data.csv");
@@ -299,6 +299,17 @@ fn a_funnel_from_file_to_budget() {
     for file in ["..%2Fmeridian.db", "template.html"] {
         assert_eq!(dashboard.own(&format!("GET /projects/{project}/reports/{file}"), "").0, 404);
     }
+
+    // For Python. See `reference/export.py` of the engine on what is in the files.
+    let export = server.ok("export_for_python", json!({ "model_id": model_id }));
+    let models = export["files"].as_array().unwrap().iter().map(|f| &f["model"]);
+    assert_eq!(models.collect::<Vec<_>>(), ["kpi", "Branded"]);
+    for file in export["files"].as_array().unwrap() {
+        assert!(std::fs::metadata(file["path"].as_str().unwrap()).unwrap().len() > 0);
+    }
+    let neither =
+        server.error("export_for_python", json!({ "model_id": model_id, "dataset_id": dataset_id }));
+    assert_eq!(neither["error"], "invalid_input");
 
     // The scenario planner starts from the results, and its advice is that of the tool.
     let post = |what: &str, body: Value| {
@@ -656,8 +667,9 @@ fn tools_and_pages_over_http() {
     let page = format!("{site}/projects/{}", dataset["project_id"].as_str().unwrap());
     assert_eq!(shown, json!({ "url": page, "opened": false }));
     let report = call("create_eda_report", json!({ "dataset_id": dataset["dataset_id"] }));
-    for field in ["path", "pptx_path"] {
-        let path = report[field].as_str().unwrap().strip_prefix(site).unwrap();
+    let export = call("export_for_python", json!({ "dataset_id": dataset["dataset_id"] }));
+    for path in [&report["path"], &report["pptx_path"], &export["files"][0]["path"]] {
+        let path = path.as_str().unwrap().strip_prefix(site).unwrap();
         assert_eq!(http.send(&format!("GET {path}"), address, bearer, "").0, 200);
     }
     child.kill().unwrap();

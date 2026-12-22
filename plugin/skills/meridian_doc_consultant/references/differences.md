@@ -25,7 +25,7 @@ If the documentation recommends one of these, say that it is not available here.
 | `Summarizer` | `create_report`, and `create_eda_report` before the fit |
 | `BudgetOptimizer` | `optimize_budget` |
 | `MultiModelBudgetOptimizer` | `optimize_budget` with `other_model_ids`. There are no weekly grids to build, so spend may move as far as `bounds` say. |
-| `save_meridian`, `load_meridian` | Models are kept. `list_items` finds them. |
+| `save_meridian` | Models are kept. `list_items` finds them. `export_for_python` writes one, or a dataset before the fit, as a file for `load_meridian` in Python. |
 
 ## Names and Defaults
 

@@ -166,10 +166,13 @@ def merge_changepoints(ctx, values):
 
 
 def evaluate(data, model_spec, n_points=3):
+  return evaluate_model(model.Meridian(input_data=data, model_spec=model_spec), n_points)
+
+
+def evaluate_model(mmm, n_points):
   import jax
 
-  mmm = model.Meridian(input_data=data, model_spec=model_spec)
-  ctx = mmm.model_context
+  ctx, model_spec = mmm.model_context, mmm.model_spec
   density = posterior_sampler.PosteriorMCMCSampler(model_context=ctx)._get_joint_dist_sampling()
   n_geos, n_media, n_controls = ctx.n_geos, ctx.n_media_channels, ctx.n_controls
   national = n_geos == 1

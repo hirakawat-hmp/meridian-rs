@@ -1,11 +1,12 @@
 //! Checks log densities and gradients against Meridian 2.3.0. See `reference/density.py`.
 
+use meridian::analysis::{Analyzer, Scenario, Scope};
 use meridian::data::InputData;
 use meridian::holdout::{HeldOutPeriod, Holdout};
 use meridian::model::{CalibrationPeriod, MediaEffects, Model, ModelSpec, PriorType};
 use meridian::prior::Prior;
 use meridian::transform::{Decay, Knots};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 mod sample_data;
 use sample_data::{
@@ -209,6 +210,32 @@ fn density_and_gradient_match_meridian() {
     }
 }
 
+/// Writes every case for `reference/export.py`, which loads it with Python and checks these numbers.
+#[test]
+#[ignore = "writes files for reference/export.py"]
+fn write_for_python() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("export");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/density.json");
+    let cases: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    for name in cases.as_object().unwrap().keys() {
+        let model = case(name);
+        // Any parameters will do.
+        let chains = [model.sample_prior(10, 1), model.sample_prior(10, 2)];
+        std::fs::write(dir.join(format!("{name}.binpb")), model.to_python(&chains).unwrap()).unwrap();
+        let analyzer = Analyzer::new(&model, &chains).unwrap();
+        let scope = Scope::default();
+        let as_before = vec![Scenario::default(); model.data.channels.len()];
+        let numbers = json!({
+            "paid": analyzer.paid_metrics(&scope, &as_before).unwrap(),
+            "organic": analyzer.organic_metrics(&scope).unwrap(),
+            "treatments": analyzer.treatment_metrics(&scope).unwrap(),
+            "baseline": analyzer.baseline(&scope).unwrap(),
+        });
+        std::fs::write(dir.join(format!("{name}.json")), numbers.to_string()).unwrap();
+    }
+}
+
 #[test]
 fn rejects_a_calibration_that_does_not_fit() {
     let mut data = load(true, true, 5);
@@ -262,6 +289,14 @@ fn rejects_prior_types_that_do_not_fit() {
     let spec = ModelSpec { organic_prior_types: vec![roi], ..Default::default() };
     let organic = Model::new(&load_funnel(2), &spec).err().unwrap().to_string();
     assert!(organic.contains("only for paid channels"), "{organic}");
+}
+
+#[test]
+fn python_has_one_prior_type_for_a_kind_of_channel() {
+    let (roi, mroi) = (PriorType::Roi, PriorType::Mroi);
+    let spec = ModelSpec { paid_prior_types: vec![roi, mroi, roi, roi], ..Default::default() };
+    let error = Model::new(&load(true, true, 0), &spec).unwrap().to_python(&[]).unwrap_err().to_string();
+    assert!(error.contains("`Channel1` cannot have another one than `Channel0`"), "{error}");
 }
 
 #[test]
