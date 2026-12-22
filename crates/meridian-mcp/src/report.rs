@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::path::Path;
 
 use meridian::analysis::Scope;
 use meridian::data::{Columns, InputData};
@@ -10,6 +11,7 @@ use meridian::eda::Eda;
 use meridian::optimize::optimize;
 use serde_json::{Map, Value, json};
 
+use crate::dashboard::SITE;
 use crate::dataset::{Dataset, allowed};
 use crate::error::{Error, Result};
 use crate::fit::{Fitted, Spec};
@@ -116,13 +118,20 @@ fn write(
     // Two reports of the same second need two names.
     let path = store.home.join("reports").join(format!("{id}-{time}-{}.html", &new_id()[..4]));
     fs::write(&path, [HEAD, before, &text, after].concat())?;
+    // Over HTTP, a path would be of no use to the caller.
+    let place = |path: &Path| match (SITE.get(), path.file_name(), data["project"]["id"].as_str()) {
+        (Some(site), Some(file), Some(project)) => {
+            json!(format!("{site}/projects/{project}/reports/{}", file.display()))
+        }
+        _ => json!(path),
+    };
     if is_own {
-        return Ok(json!({ "path": path }));
+        return Ok(json!({ "path": place(&path) }));
     }
     let pptx_path = path.with_extension("pptx");
     fs::write(&pptx_path, pptx::write(&pages, &format!("{title} {name}"), &footer, warning))?;
     let n_pages = pages.len();
-    Ok(json!({ "path": path, "pptx_path": pptx_path, "n_pages": n_pages }))
+    Ok(json!({ "path": place(&path), "pptx_path": place(&pptx_path), "n_pages": n_pages }))
 }
 
 /// What a report on a dataset before the fit can show.

@@ -172,7 +172,8 @@ function dashboard(env) {
   const asks = el("div", { style: { display: "contents" }, role: "status" });
   const file = el("input", { type: "file", id: "csv", accept: ".csv", multiple: true });
   const box = el("div", { className: "drop" }, file, el("label", { htmlFor: "csv" }, "CSVを選ぶ"),
-    el("span", {}, "ここにドラッグしても置けます。", el("span", { className: "sub" }, "ファイルはこのパソコンの中だけに保存します。")), asks);
+    el("span", {}, "ここにドラッグしても置けます。", el("span", { className: "sub" },
+      ["127.0.0.1", "localhost"].includes(location.hostname) ? "ファイルはこのパソコンの中だけに保存します。" : `ファイルは ${location.hostname} に保存します。`)), asks);
   async function send(files) {
     for (const f of files) await attempt(async () => {
       const { name } = await api(`inbox/${encodeURIComponent(f.name)}`, { method: "POST", body: f });
