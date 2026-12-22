@@ -3,7 +3,8 @@
 use crate::Result;
 use crate::analysis::{Analyzer, Scope};
 use crate::data::{InputData, mean};
-use crate::model::{Model, ModelSpec, dot, scale_controls, scale_kpi, scale_media};
+use crate::model::{Model, ModelSpec, scale_controls, scale_kpi, scale_media};
+use crate::transform::dot;
 
 const MAX_CORRELATION: f64 = 0.999;
 const MAX_VIF: f64 = 1000.0;

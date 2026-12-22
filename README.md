@@ -14,6 +14,7 @@
 
 ```sh
 cargo test                                     # 本家の対数密度・勾配・分析結果との照合を含む
+cargo run --release --example bench            # 勾配1回と学習1回の時間。計算部分を変えたら前後で比べる
 cargo run --release --example fit national     # サンプルデータで学習し、結果をJSONで出力(geoも可)
 cargo run --release --example funnel           # 本家のフルファネルのノートブックと同じ分析と最適化
 ```

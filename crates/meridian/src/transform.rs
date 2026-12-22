@@ -96,6 +96,30 @@ pub fn decay_weights(decay: Decay, alpha: f64, window: usize) -> (Vec<f64>, Vec<
     (w, dw)
 }
 
+/// Stops at the end of the shorter one.
+pub(crate) fn dot(a: &[f64], b: &[f64]) -> f64 {
+    sum_by(a, b, |a, b| a * b)
+}
+
+pub(crate) fn sum(x: &[f64]) -> f64 {
+    sum_by(x, x, |x, _| x)
+}
+
+fn sum_by(a: &[f64], b: &[f64], f: impl Fn(f64, f64) -> f64) -> f64 {
+    // Separate sums let the compiler use SIMD.
+    const LANES: usize = 8;
+    let n = a.len().min(b.len());
+    let (a, b) = (a[..n].chunks_exact(LANES), b[..n].chunks_exact(LANES));
+    let rest: f64 = a.remainder().iter().zip(b.remainder()).map(|(a, b)| f(*a, *b)).sum();
+    let mut sums = [0.0; LANES];
+    for (a, b) in a.zip(b) {
+        for i in 0..LANES {
+            sums[i] += f(a[i], b[i]);
+        }
+    }
+    rest + sums.iter().sum::<f64>()
+}
+
 /// Adstock of one geo. `out` covers the last `out.len()` periods of `media`, and
 /// media before the first period counts as 0.
 pub fn adstock(media: &[f64], weights: &[f64], out: &mut [f64]) {
@@ -128,7 +152,7 @@ pub fn adstock_back(
             break;
         }
         let from = start + skip - lag;
-        d_weights[lag] += d_out[skip..].iter().zip(&media[from..]).map(|(d, x)| d * x).sum::<f64>();
+        d_weights[lag] += dot(&d_out[skip..], &media[from..]);
         if let Some(d_media) = d_media.as_deref_mut() {
             for (dx, d) in d_media[from..].iter_mut().zip(&d_out[skip..]) {
                 *dx += w * d;
@@ -144,23 +168,41 @@ pub fn hill(x: f64, ec: f64, slope: f64) -> f64 {
     if r.is_infinite() { 1.0 } else { r / (1.0 + r) }
 }
 
-/// Derivatives of [`hill`] in `x` and `ec`.
-pub fn hill_grad(x: f64, ec: f64, slope: f64) -> (f64, f64) {
+/// [`hill`] of every element. The slope is tested once, outside the loop, because the
+/// compiler otherwise computes the power for all elements and then ignores it.
+pub fn hill_all(xs: &[f64], ec: f64, slope: f64) -> Vec<f64> {
     if slope == 1.0 {
-        let inverse = 1.0 / (x + ec);
-        return (ec * inverse * inverse, -x * inverse * inverse);
+        xs.iter().map(|x| x / (x + ec)).collect()
+    } else {
+        xs.iter().map(|x| hill(*x, ec, slope)).collect()
     }
-    let h = hill(x, ec, slope);
-    let spread = slope * h * (1.0 - h);
-    // shortcut: 0 at x = 0, where a slope below 1 is infinitely steep. Upstream gets NaN there;
-    // revisit if a channel with a sampled slope has long runs without media.
-    (if x > 0.0 { spread / x } else { 0.0 }, -spread / ec)
 }
 
-/// Derivative of [`hill`] in `slope`.
-pub fn hill_slope_grad(x: f64, ec: f64, slope: f64) -> f64 {
-    let h = hill(x, ec, slope);
-    if x > 0.0 { h * (1.0 - h) * (x / ec).ln() } else { 0.0 }
+/// Backward pass of [`hill_all`]: multiplies each of `d_out` by the derivative in `x` and
+/// returns the gradient of the slope, or 0 if the slope is not free.
+pub fn hill_back(xs: &[f64], ec: f64, slope: f64, slope_is_free: bool, d_out: &mut [f64]) -> f64 {
+    if slope == 1.0 && !slope_is_free {
+        for (x, d) in xs.iter().zip(d_out) {
+            *d *= ec / ((x + ec) * (x + ec));
+        }
+        return 0.0;
+    }
+    let mut d_slope = 0.0;
+    for (x, d) in xs.iter().zip(d_out) {
+        // shortcut: 0 at x = 0, where a slope below 1 is infinitely steep. Upstream gets NaN there;
+        // revisit if a channel with a sampled slope has long runs without media.
+        if *x <= 0.0 {
+            *d = 0.0;
+            continue;
+        }
+        let h = hill(*x, ec, slope);
+        let spread = *d * h * (1.0 - h);
+        if slope_is_free {
+            d_slope += spread * (x / ec).ln();
+        }
+        *d = spread * slope / x;
+    }
+    d_slope
 }
 
 #[cfg(test)]

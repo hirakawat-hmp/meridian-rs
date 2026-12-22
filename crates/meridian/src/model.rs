@@ -10,7 +10,7 @@ use crate::data::{InputData, Media, Series, mean};
 use crate::prior::Prior;
 use crate::sample::ChainDraws;
 use crate::transform::{
-    Decay, KnotWeight, Knots, adstock, adstock_back, decay_weights, hill, hill_grad, hill_slope_grad,
+    Decay, KnotWeight, Knots, adstock, adstock_back, decay_weights, dot, hill_all, hill_back, sum,
 };
 
 /// How a channel's coefficient varies between geos.
@@ -431,26 +431,26 @@ impl Model {
         for g in 0..n_geos {
             let s = self.offsets[SIGMA] + if self.block(SIGMA).len() > 1 { g } else { 0 };
             let precision = theta[s].powi(-2);
-            let mut squares = 0.0;
-            for (d, y) in d[g * n_times..][..n_times].iter_mut().zip(&self.kpi[g * n_times..]) {
-                let e = y - *d;
-                squares += e * e;
-                *d = e * precision;
-            }
+            let d = &mut d[g * n_times..][..n_times];
+            d.iter_mut().zip(&self.kpi[g * n_times..]).for_each(|(d, y)| *d = y - *d);
+            let squares = dot(d, d);
+            d.iter_mut().for_each(|d| *d *= precision);
             lp -= 0.5 * squares * precision + n_times as f64 * theta[s].ln();
             grad[s] += (squares * precision - n_times as f64) / theta[s];
         }
 
         // Backward pass.
+        let mut d_mu = vec![0.0; n_times];
         for g in 0..n_geos {
             let d_g = &d[g * n_times..][..n_times];
-            for (k, d) in self.knots.iter().zip(d_g) {
-                grad[self.offsets[KNOTS] + k.left] += k.left_weight * d;
-                grad[self.offsets[KNOTS] + k.right] += (1.0 - k.left_weight) * d;
-            }
+            add_scaled(&mut d_mu, 1.0, d_g);
             if let Some(i) = self.tau_index(g) {
-                grad[self.offsets[TAU] + i] += d_g.iter().sum::<f64>();
+                grad[self.offsets[TAU] + i] += sum(d_g);
             }
+        }
+        for (k, d) in self.knots.iter().zip(&d_mu) {
+            grad[self.offsets[KNOTS] + k.left] += k.left_weight * d;
+            grad[self.offsets[KNOTS] + k.right] += (1.0 - k.left_weight) * d;
         }
         for (c, control) in self.controls.iter().enumerate() {
             for g in 0..n_geos {
@@ -525,7 +525,7 @@ impl Model {
             out
         };
         let saturated = |xs: &[f64]| -> Vec<f64> {
-            if self.saturates[m] { xs.iter().map(|x| hill(*x, ec, slope)).collect() } else { xs.to_vec() }
+            if self.saturates[m] { hill_all(xs, ec, slope) } else { xs.to_vec() }
         };
         let (intermediate, output) = if self.hill_first(m) {
             let mut x = saturated(frequency.unwrap_or(media));
@@ -632,17 +632,9 @@ impl Model {
             if !self.saturates[m] {
                 return;
             }
-            let (mut d_ec, mut d_slope) = (0.0, 0.0);
-            for (x, d) in xs.iter().zip(d_out) {
-                let (dx, dec) = hill_grad(*x, ec, slope);
-                d_ec += *d * dec;
-                if slope_is_free {
-                    d_slope += *d * hill_slope_grad(*x, ec, slope);
-                }
-                *d *= dx;
-            }
-            grad[self.offsets[EC] + m] += d_ec;
-            grad[self.offsets[SLOPE] + m] += d_slope;
+            grad[self.offsets[SLOPE] + m] += hill_back(xs, ec, slope, slope_is_free, d_out);
+            // Hill depends on `x / ec` alone.
+            grad[self.offsets[EC] + m] -= dot(d_out, xs) / ec;
         };
         let mut d_weights = vec![0.0; c.transformed.weights.len()];
         if self.hill_first(m) {
@@ -688,10 +680,6 @@ pub(crate) struct ChannelPass {
     unit_outcome: Vec<f64>,
     /// `[geo]`
     pub beta: Vec<f64>,
-}
-
-pub(crate) fn dot(a: &[f64], b: &[f64]) -> f64 {
-    a.iter().zip(b).map(|(a, b)| a * b).sum()
 }
 
 fn add_scaled(out: &mut [f64], scale: f64, x: &[f64]) {

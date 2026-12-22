@@ -5,9 +5,9 @@ use std::ops::Range;
 
 use crate::Result;
 use crate::data::{Media, mean};
-use crate::model::{Model, dot};
+use crate::model::Model;
 use crate::sample::ChainDraws;
-use crate::transform::{adstock, adstock_back, hill};
+use crate::transform::{adstock, adstock_back, dot, hill};
 
 /// Spend increase that marginal ROI is measured with.
 const MARGINAL_INCREASE: f64 = 0.01;
