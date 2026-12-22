@@ -20,12 +20,14 @@ pub struct InputData {
     pub population: Vec<f64>,
     pub controls: Vec<Series>,
     pub channels: Vec<Channel>,
+    /// Media without spend, `[geo][media_time]`.
+    pub organic_media: Vec<Series>,
 }
 
 #[derive(Debug, Clone)]
 pub struct Series {
     pub name: String,
-    /// `[geo][time]`
+    /// `[geo][time]`, unless the field that holds it says otherwise.
     pub values: Vec<f64>,
 }
 
@@ -56,6 +58,8 @@ pub struct Columns {
     pub population: Option<String>,
     pub controls: Vec<String>,
     pub channels: Vec<ChannelColumns>,
+    /// Each is a channel of its own, named after its column.
+    pub organic_media: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -88,6 +92,7 @@ impl InputData {
         let n_non_media = names.len();
         names.extend(columns.population.as_deref());
         names.extend(columns.channels.iter().map(|c| c.media.as_str()));
+        names.extend(columns.organic_media.iter().map(String::as_str));
         let value_cols = names.iter().map(|n| index(n)).collect::<std::result::Result<Vec<_>, _>>()?;
 
         let mut geos = BTreeSet::new();
@@ -171,16 +176,41 @@ impl InputData {
                 Ok(Channel { name: c.name.clone(), media: series(next(), &media_times)?, spend })
             })
             .collect::<Result<Vec<_>>>()?;
+        let organic_media = columns
+            .organic_media
+            .iter()
+            .map(|name| Ok(Series { name: name.clone(), values: series(next(), &media_times)? }))
+            .collect::<Result<Vec<_>>>()?;
 
         let population = if geos.len() == 1 {
             vec![1.0]
         } else {
             population.ok_or("a geo model needs a population column")?
         };
-        let data =
-            InputData { geos, times, media_times, kpi, revenue_per_kpi, population, controls, channels };
+        let data = InputData {
+            geos,
+            times,
+            media_times,
+            kpi,
+            revenue_per_kpi,
+            population,
+            controls,
+            channels,
+            organic_media,
+        };
         data.validate()?;
         Ok(data)
+    }
+
+    /// Names of the paid channels, then of the organic ones.
+    pub fn channel_names(&self) -> Vec<&str> {
+        self.media().map(|(name, _)| name).collect()
+    }
+
+    /// Name and media of the paid channels, then of the organic ones.
+    pub(crate) fn media(&self) -> impl Iterator<Item = (&str, &Vec<f64>)> {
+        let paid = self.channels.iter().map(|c| (c.name.as_str(), &c.media));
+        paid.chain(self.organic_media.iter().map(|c| (c.name.as_str(), &c.values)))
     }
 
     pub fn is_national(&self) -> bool {
@@ -202,9 +232,9 @@ impl InputData {
         }
         check_dates(&self.media_times)?;
         for (what, names) in [
-            ("geo", self.geos.iter().collect::<Vec<_>>()),
-            ("control", self.controls.iter().map(|c| &c.name).collect()),
-            ("channel", self.channels.iter().map(|c| &c.name).collect()),
+            ("geo", self.geos.iter().map(String::as_str).collect::<Vec<_>>()),
+            ("control", self.controls.iter().map(|c| c.name.as_str()).collect()),
+            ("channel", self.channel_names()),
         ] {
             if names.iter().collect::<BTreeSet<_>>().len() != names.len() {
                 return Err(format!("{what} names must be unique").into());
@@ -235,12 +265,14 @@ impl InputData {
         for c in &self.controls {
             check(&format!("control `{}`", c.name), &c.values, n, f64::NEG_INFINITY)?;
         }
-        for c in &self.channels {
-            check(&format!("media of `{}`", c.name), &c.media, n_media, 0.0)?;
-            check(&format!("spend of `{}`", c.name), &c.spend, n, 0.0)?;
-            if c.media.iter().all(|v| *v == 0.0) {
-                return Err(format!("media of `{}` is 0 everywhere", c.name).into());
+        for (name, media) in self.media() {
+            check(&format!("media of `{name}`"), media, n_media, 0.0)?;
+            if media.iter().all(|v| *v == 0.0) {
+                return Err(format!("media of `{name}` is 0 everywhere").into());
             }
+        }
+        for c in &self.channels {
+            check(&format!("spend of `{}`", c.name), &c.spend, n, 0.0)?;
             if c.spend.iter().all(|v| *v == 0.0) {
                 return Err(format!("spend of `{}` is 0 everywhere", c.name).into());
             }
@@ -317,6 +349,7 @@ mod tests {
                 media: "tv".into(),
                 spend: "tv_spend".into(),
             }],
+            organic_media: vec![],
         }
     }
 

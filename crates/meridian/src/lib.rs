@@ -1,10 +1,13 @@
 //! Google Meridian (marketing mix modeling), rewritten in Rust.
 //!
-//! Covers the base model of Meridian 2.3.0: national and geo models with paid
-//! media, controls and ROI priors, sampled with NUTS.
+//! Covers national and geo models of Meridian 2.3.0 with paid and organic media,
+//! controls and ROI priors, sampled with NUTS; their analysis and budget optimization;
+//! and full-funnel models, which add effects through a brand-equity variable.
 
+pub mod analysis;
 pub mod data;
 pub mod model;
+pub mod optimize;
 pub mod prior;
 pub mod sample;
 pub mod transform;

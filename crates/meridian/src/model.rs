@@ -30,8 +30,10 @@ pub struct ModelSpec {
     pub knots: Knots,
     /// The geo whose intercept is 0. Defaults to the most populous one.
     pub baseline_geo: Option<String>,
-    /// One for all channels, or one per channel.
+    /// One for all channels, or one per channel: the paid ones, then the organic ones.
     pub adstock_decay: Vec<Decay>,
+    /// Channels whose effect is linear, without Hill saturation.
+    pub unsaturated_channels: Vec<String>,
     /// Controls to divide by population before standardizing.
     pub population_scaled_controls: Vec<String>,
 }
@@ -47,6 +49,7 @@ impl Default for ModelSpec {
             knots: Knots::Default,
             baseline_geo: None,
             adstock_decay: vec![Decay::Geometric],
+            unsaturated_channels: vec![],
             population_scaled_controls: vec![],
         }
     }
@@ -65,79 +68,110 @@ pub struct Priors {
     /// `None` is `LogNormal(0.2, 0.9)`. If revenue per KPI is unknown, it is
     /// instead a prior under which all media drive 40% ± 20% of the KPI.
     pub roi_m: Option<Vec<Prior>>,
+    pub alpha_om: Vec<Prior>,
+    pub ec_om: Vec<Prior>,
+    pub slope_om: Vec<Prior>,
+    pub eta_om: Vec<Prior>,
+    /// Share of the total outcome that each organic channel drives.
+    pub contribution_om: Vec<Prior>,
     pub gamma_c: Vec<Prior>,
     pub xi_c: Vec<Prior>,
 }
 
 impl Default for Priors {
     fn default() -> Self {
+        let alpha = vec![Prior::Uniform { low: 0.0, high: 1.0 }];
+        let ec = vec![Prior::TruncatedNormal { mean: 0.8, sd: 0.8, low: 0.1, high: 10.0 }];
+        let slope = vec![Prior::Fixed(1.0)];
+        let eta = vec![Prior::HalfNormal { sd: 1.0 }];
         Priors {
             knot_values: vec![Prior::Normal { mean: 0.0, sd: 5.0 }],
             tau_g_excl_baseline: vec![Prior::Normal { mean: 0.0, sd: 5.0 }],
             sigma: vec![Prior::HalfNormal { sd: 5.0 }],
-            alpha_m: vec![Prior::Uniform { low: 0.0, high: 1.0 }],
-            ec_m: vec![Prior::TruncatedNormal { mean: 0.8, sd: 0.8, low: 0.1, high: 10.0 }],
-            slope_m: vec![Prior::Fixed(1.0)],
-            eta_m: vec![Prior::HalfNormal { sd: 1.0 }],
+            alpha_m: alpha.clone(),
+            ec_m: ec.clone(),
+            slope_m: slope.clone(),
+            eta_m: eta.clone(),
             roi_m: None,
+            alpha_om: alpha,
+            ec_om: ec,
+            slope_om: slope,
+            eta_om: eta,
+            contribution_om: vec![Prior::Beta { a: 1.0, b: 99.0 }],
             gamma_c: vec![Prior::Normal { mean: 0.0, sd: 5.0 }],
             xi_c: vec![Prior::HalfNormal { sd: 5.0 }],
         }
     }
 }
 
-// Parameter blocks, in the order they are stored.
+// Parameter blocks, by their position in `PARAMETERS`. A block of a paid channel
+// parameter is followed by that of the organic channels, so channel `m`, counting
+// both, is at `offsets[block] + m`.
 const KNOTS: usize = 0;
 const TAU: usize = 1;
 const SIGMA: usize = 2;
 const ALPHA: usize = 3;
-const EC: usize = 4;
-const SLOPE: usize = 5;
-const ETA: usize = 6;
-const ROI: usize = 7;
-const GAMMA: usize = 8;
-const XI: usize = 9;
-const BETA_DEV: usize = 10;
-const GAMMA_DEV: usize = 11;
+const EC: usize = 5;
+const SLOPE: usize = 7;
+const ETA: usize = 9;
+/// ROI of a paid channel, contribution of an organic one.
+const EFFECT: usize = 11;
+const GAMMA: usize = 13;
+const XI: usize = 14;
+const BETA_DEV: usize = 15;
+const GAMMA_DEV: usize = 17;
 
-/// Names as in Meridian. `beta_gm_dev` is `[channel][geo]` and `gamma_gc_dev`
-/// is `[control][geo]`.
-pub const PARAMETERS: [&str; 12] = [
+/// Names as in Meridian. `beta_gm_dev` and `beta_gom_dev` are `[channel][geo]`
+/// and `gamma_gc_dev` is `[control][geo]`.
+pub const PARAMETERS: [&str; 18] = [
     "knot_values",
     "tau_g_excl_baseline",
     "sigma",
     "alpha_m",
+    "alpha_om",
     "ec_m",
+    "ec_om",
     "slope_m",
+    "slope_om",
     "eta_m",
+    "eta_om",
     "roi_m",
+    "contribution_om",
     "gamma_c",
     "xi_c",
     "beta_gm_dev",
+    "beta_gom_dev",
     "gamma_gc_dev",
 ];
 
 #[derive(Debug, Clone)]
 pub struct Model {
-    n_geos: usize,
-    n_times: usize,
-    n_media_times: usize,
-    max_lag: usize,
-    hill_before_adstock: bool,
+    pub(crate) data: InputData,
+    pub(crate) n_geos: usize,
+    pub(crate) n_times: usize,
+    pub(crate) n_media_times: usize,
+    pub(crate) max_lag: usize,
+    pub(crate) hill_before_adstock: bool,
     normal_effects: bool,
     baseline_geo: usize,
     knots: Vec<KnotWeight>,
     decay: Vec<Decay>,
-    /// `[channel]`, each `[geo][media_time]`
-    media: Vec<Vec<f64>>,
+    /// Whether each channel has Hill saturation.
+    saturates: Vec<bool>,
+    /// `[channel]`, each `[geo][media_time]`. Paid channels come first.
+    pub(crate) media: Vec<Vec<f64>>,
+    /// Media per capita of each channel is divided by this.
+    pub(crate) media_scale: Vec<f64>,
     /// `[control]`, each `[geo][time]`
     controls: Vec<Vec<f64>>,
     /// `[geo][time]`
     kpi: Vec<f64>,
+    pub(crate) kpi_mean: f64,
+    pub(crate) kpi_sd: f64,
     /// Outcome per unit of the scaled KPI, `[geo][time]`.
     outcome_scale: Vec<f64>,
-    /// Total by channel.
-    spend: Vec<f64>,
+    /// Incremental outcome per unit of ROI or contribution, by channel.
+    effect_unit: Vec<f64>,
     /// Prior of every parameter element, by position.
     priors: Vec<Prior>,
     /// Positions of the sampled elements.
@@ -150,7 +184,10 @@ impl Model {
     pub fn new(data: &InputData, spec: &ModelSpec) -> Result<Self> {
         data.validate()?;
         let (n_geos, n_times, n_media_times) = (data.geos.len(), data.times.len(), data.media_times.len());
-        let (n_channels, n_controls) = (data.channels.len(), data.controls.len());
+        let (n_paid, n_organic, n_controls) =
+            (data.channels.len(), data.organic_media.len(), data.controls.len());
+        let n_channels = n_paid + n_organic;
+        let channel_names = data.channel_names();
         let national = data.is_national();
         let (n_knots, knots) = spec.knots.weights(n_times, national)?;
 
@@ -171,32 +208,36 @@ impl Model {
         };
 
         let used = n_media_times.min(n_times + spec.max_lag);
-        for c in &data.channels {
+        for (name, media) in data.media() {
             let unused = |geo: &[f64]| geo[n_media_times - used..].iter().all(|v| *v == 0.0);
-            if c.media.chunks(n_media_times).all(unused) {
+            if media.chunks(n_media_times).all(unused) {
                 return Err(format!(
-                    "media of `{}` is 0 on every date that can affect the KPI; drop the channel",
-                    c.name
+                    "media of `{name}` is 0 on every date that can affect the KPI; drop the channel"
                 )
                 .into());
             }
         }
+
+        if let Some(name) = spec.unsaturated_channels.iter().find(|n| !channel_names.contains(&n.as_str())) {
+            return Err(format!("no channel named `{name}`").into());
+        }
+        let saturates =
+            channel_names.iter().map(|n| spec.unsaturated_channels.iter().all(|u| u != n)).collect();
 
         // Scaling.
         let per_capita = |values: &[f64]| -> Vec<f64> {
             let n = values.len() / n_geos;
             values.iter().enumerate().map(|(i, v)| v / data.population[i / n]).collect()
         };
-        let media: Vec<Vec<f64>> = data
-            .channels
-            .iter()
-            .map(|c| {
-                let mut scaled = per_capita(&c.media);
+        let (media, media_scale): (Vec<Vec<f64>>, Vec<f64>) = data
+            .media()
+            .map(|(_, media)| {
+                let mut scaled = per_capita(media);
                 let median = median(scaled.iter().copied().filter(|v| *v != 0.0).collect());
                 scaled.iter_mut().for_each(|v| *v /= median);
-                scaled
+                (scaled, median)
             })
-            .collect();
+            .unzip();
         if let Some(name) =
             spec.population_scaled_controls.iter().find(|n| data.controls.iter().all(|c| c.name != **n))
         {
@@ -213,7 +254,7 @@ impl Model {
                 }
             })
             .collect();
-        let (kpi, kpi_sd) = standardize(per_capita(&data.kpi));
+        let (kpi, kpi_mean, kpi_sd) = standardize(per_capita(&data.kpi));
         if kpi_sd == 0.0 {
             return Err("the KPI per capita is constant".into());
         }
@@ -223,9 +264,15 @@ impl Model {
             })
             .collect();
         let spend: Vec<f64> = data.channels.iter().map(|c| c.spend.iter().sum()).collect();
+        let total_outcome: f64 = match &data.revenue_per_kpi {
+            Some(r) => dot(&data.kpi, r),
+            None => data.kpi.iter().sum(),
+        };
+        let mut effect_unit = spend.clone();
+        effect_unit.resize(n_channels, total_outcome);
 
-        let named = data.controls.iter().map(|c| &c.name).zip(&controls);
-        for (name, values) in named.chain(data.channels.iter().map(|c| &c.name).zip(&media)) {
+        let named = data.controls.iter().map(|c| c.name.as_str()).zip(&controls);
+        for (name, values) in named.chain(channel_names.iter().copied().zip(&media)) {
             check_variation(name, values, n_geos, !national && n_knots == n_times)?;
         }
 
@@ -241,20 +288,26 @@ impl Model {
         let positive = (0.0, f64::INFINITY);
         // Without variation between geos, both kinds of effects are the same model.
         let normal_effects = national || spec.media_effects == MediaEffects::Normal;
-        let roi_range = if normal_effects { any } else { positive };
+        let effect_range = if normal_effects { any } else { positive };
         // In the order of `PARAMETERS`: priors, number of elements, allowed range.
         let blocks: [(Vec<Prior>, usize, (f64, f64)); PARAMETERS.len()] = [
             (p.knot_values.clone(), n_knots, any),
             (p.tau_g_excl_baseline.clone(), n_geos - 1, any),
             (p.sigma.clone(), n_sigma, positive),
-            (p.alpha_m.clone(), n_channels, (0.0, 1.0)),
-            (p.ec_m.clone(), n_channels, positive),
-            (p.slope_m.clone(), n_channels, positive),
-            (geo_only(&p.eta_m), n_channels, positive),
-            (roi.to_vec(), n_channels, roi_range),
+            (p.alpha_m.clone(), n_paid, (0.0, 1.0)),
+            (p.alpha_om.clone(), n_organic, (0.0, 1.0)),
+            (p.ec_m.clone(), n_paid, positive),
+            (p.ec_om.clone(), n_organic, positive),
+            (p.slope_m.clone(), n_paid, positive),
+            (p.slope_om.clone(), n_organic, positive),
+            (geo_only(&p.eta_m), n_paid, positive),
+            (geo_only(&p.eta_om), n_organic, positive),
+            (roi.to_vec(), n_paid, effect_range),
+            (p.contribution_om.clone(), n_organic, effect_range),
             (p.gamma_c.clone(), n_controls, any),
             (geo_only(&p.xi_c), n_controls, positive),
-            (deviation.to_vec(), n_channels * n_geos, any),
+            (deviation.to_vec(), n_paid * n_geos, any),
+            (deviation.to_vec(), n_organic * n_geos, any),
             (deviation.to_vec(), n_controls * n_geos, any),
         ];
         let mut priors = vec![];
@@ -266,7 +319,9 @@ impl Model {
             }
             for prior in &block {
                 let (a, b) = prior.support();
-                let divisor = matches!(i, SIGMA | EC | SLOPE) || (i == ROI && !normal_effects);
+                // Fixed at 0, these would be divisors.
+                let divisor =
+                    i == SIGMA || (EC..ETA).contains(&i) || ((EFFECT..GAMMA).contains(&i) && !normal_effects);
                 let zero = divisor && *prior == Prior::Fixed(0.0);
                 if !prior.is_valid() || a < low || b > high || zero {
                     return Err(
@@ -280,6 +335,7 @@ impl Model {
         let free = (0..priors.len()).filter(|&i| !matches!(priors[i], Prior::Fixed(_))).collect();
 
         Ok(Model {
+            data: data.clone(),
             n_geos,
             n_times,
             n_media_times,
@@ -289,11 +345,15 @@ impl Model {
             baseline_geo,
             knots,
             decay,
+            saturates,
             media,
+            media_scale,
             controls,
             kpi,
+            kpi_mean,
+            kpi_sd,
             outcome_scale,
-            spend,
+            effect_unit,
             priors,
             free,
             offsets,
@@ -348,7 +408,6 @@ impl Model {
     /// parameters that are not fixed.
     pub fn log_posterior(&self, theta: &[f64], grad: &mut [f64]) -> f64 {
         let (n_geos, n_times) = (self.n_geos, self.n_times);
-        let n = n_geos * n_times;
         let mut lp = 0.0;
         for ((g, prior), x) in grad.iter_mut().zip(&self.priors).zip(theta) {
             let (l, d) = prior.log_density(*x);
@@ -357,30 +416,16 @@ impl Model {
         }
 
         // Forward pass: the expected KPI.
-        let knot_values = &theta[self.block(KNOTS)];
-        let tau = &theta[self.block(TAU)];
-        let mu: Vec<f64> = self
-            .knots
-            .iter()
-            .map(|k| k.left_weight * knot_values[k.left] + (1.0 - k.left_weight) * knot_values[k.right])
-            .collect();
-        let mut expected = Vec::with_capacity(n);
-        for g in 0..n_geos {
-            let tau_g = self.tau_index(g).map_or(0.0, |i| tau[i]);
-            expected.extend(mu.iter().map(|m| m + tau_g));
-        }
+        let mut expected = self.expected_without_media(theta);
         let channels: Vec<ChannelPass> =
             (0..self.media.len()).map(|m| self.channel_forward(m, theta)).collect();
         for c in &channels {
             for (g, beta) in c.beta.iter().enumerate() {
-                add_scaled(&mut expected[g * n_times..][..n_times], *beta, &c.transformed[g * n_times..]);
-            }
-        }
-        for (c, control) in self.controls.iter().enumerate() {
-            for g in 0..n_geos {
-                let gamma = theta[self.offsets[GAMMA] + c]
-                    + theta[self.offsets[XI] + c] * theta[self.offsets[GAMMA_DEV] + c * n_geos + g];
-                add_scaled(&mut expected[g * n_times..][..n_times], gamma, &control[g * n_times..]);
+                add_scaled(
+                    &mut expected[g * n_times..][..n_times],
+                    *beta,
+                    &c.transformed.output[g * n_times..],
+                );
             }
         }
 
@@ -425,17 +470,40 @@ impl Model {
         lp
     }
 
+    /// The scaled KPI from the intercepts and controls alone, `[geo][time]`.
+    pub(crate) fn expected_without_media(&self, theta: &[f64]) -> Vec<f64> {
+        let (n_geos, n_times) = (self.n_geos, self.n_times);
+        let knot_values = &theta[self.block(KNOTS)];
+        let tau = &theta[self.block(TAU)];
+        let mu: Vec<f64> = self
+            .knots
+            .iter()
+            .map(|k| k.left_weight * knot_values[k.left] + (1.0 - k.left_weight) * knot_values[k.right])
+            .collect();
+        let mut expected = Vec::with_capacity(n_geos * n_times);
+        for g in 0..n_geos {
+            let tau_g = self.tau_index(g).map_or(0.0, |i| tau[i]);
+            expected.extend(mu.iter().map(|m| m + tau_g));
+        }
+        for (c, control) in self.controls.iter().enumerate() {
+            for g in 0..n_geos {
+                let gamma = theta[self.offsets[GAMMA] + c]
+                    + theta[self.offsets[XI] + c] * theta[self.offsets[GAMMA_DEV] + c * n_geos + g];
+                add_scaled(&mut expected[g * n_times..][..n_times], gamma, &control[g * n_times..]);
+            }
+        }
+        expected
+    }
+
     fn tau_index(&self, geo: usize) -> Option<usize> {
         (geo != self.baseline_geo).then(|| geo - usize::from(geo > self.baseline_geo))
     }
 
-    fn channel_forward(&self, m: usize, theta: &[f64]) -> ChannelPass {
+    /// Adstock and Hill of channel `m`, in the model's order, for media `[geo][media_time]`.
+    pub(crate) fn transform(&self, m: usize, theta: &[f64], media: &[f64]) -> Transformed {
         let (n_geos, n_times) = (self.n_geos, self.n_times);
-        let at = |block: usize| theta[self.offsets[block] + m];
-        let (ec, slope) = (at(EC), at(SLOPE));
-        let window = (self.max_lag + 1).min(self.n_media_times);
-        let (weights, d_weights) = decay_weights(self.decay[m], at(ALPHA), window);
-
+        let (ec, slope) = (theta[self.offsets[EC] + m], theta[self.offsets[SLOPE] + m]);
+        let (weights, d_weights) = self.decay_weights(m, theta, self.n_media_times);
         let adstocked = |media: &[f64]| -> Vec<f64> {
             let mut out = vec![0.0; n_geos * n_times];
             for (media, out) in media.chunks(self.n_media_times).zip(out.chunks_mut(n_times)) {
@@ -443,21 +511,45 @@ impl Model {
             }
             out
         };
-        let saturated = |xs: &[f64]| -> Vec<f64> { xs.iter().map(|x| hill(*x, ec, slope)).collect() };
-        let (intermediate, transformed) = if self.hill_before_adstock {
-            let x = saturated(&self.media[m]);
+        let saturated = |xs: &[f64]| -> Vec<f64> {
+            if self.saturates[m] { xs.iter().map(|x| hill(*x, ec, slope)).collect() } else { xs.to_vec() }
+        };
+        let (intermediate, output) = if self.hill_before_adstock {
+            let x = saturated(media);
             let out = adstocked(&x);
             (x, out)
         } else {
-            let x = adstocked(&self.media[m]);
+            let x = adstocked(media);
             let out = saturated(&x);
             (x, out)
         };
+        Transformed { weights, d_weights, intermediate, output }
+    }
 
-        // The ROI fixes the total incremental outcome, which sets the coefficients.
-        let outcome = at(ROI) * self.spend[m];
+    /// Adstock weights of channel `m` for a series of `n_dates`, and their derivatives in alpha.
+    pub(crate) fn decay_weights(&self, m: usize, theta: &[f64], n_dates: usize) -> (Vec<f64>, Vec<f64>) {
+        decay_weights(self.decay[m], theta[self.offsets[ALPHA] + m], (self.max_lag + 1).min(n_dates))
+    }
+
+    pub(crate) fn saturates(&self, m: usize) -> bool {
+        self.saturates[m]
+    }
+
+    /// `(ec, slope)` of channel `m`, or `None` if its effect is linear.
+    pub(crate) fn hill_parameters(&self, m: usize, theta: &[f64]) -> Option<(f64, f64)> {
+        self.saturates[m].then(|| (theta[self.offsets[EC] + m], theta[self.offsets[SLOPE] + m]))
+    }
+
+    pub(crate) fn channel_forward(&self, m: usize, theta: &[f64]) -> ChannelPass {
+        let (n_geos, n_times) = (self.n_geos, self.n_times);
+        let at = |block: usize| theta[self.offsets[block] + m];
+        let transformed = self.transform(m, theta, &self.media[m]);
+
+        // The ROI or contribution fixes the total incremental outcome, which sets the coefficients.
+        let outcome = at(EFFECT) * self.effect_unit[m];
         let dev = &theta[self.offsets[BETA_DEV] + m * n_geos..][..n_geos];
         let unit_outcome: Vec<f64> = transformed
+            .output
             .chunks(n_times)
             .zip(self.outcome_scale.chunks(n_times))
             .map(|(x, scale)| dot(x, scale))
@@ -471,7 +563,7 @@ impl Model {
             let scale = outcome / dot(&unit_outcome, &effects);
             effects.iter().map(|e| scale * e).collect()
         };
-        ChannelPass { weights, d_weights, intermediate, transformed, unit_outcome, beta }
+        ChannelPass { transformed, unit_outcome, beta }
     }
 
     /// Adds the channel's part of the gradient, given the derivative `d` of the
@@ -479,17 +571,18 @@ impl Model {
     fn channel_backward(&self, m: usize, theta: &[f64], c: &ChannelPass, d: &[f64], grad: &mut [f64]) {
         let (n_geos, n_times) = (self.n_geos, self.n_times);
         let (ec, slope) = (theta[self.offsets[EC] + m], theta[self.offsets[SLOPE] + m]);
-        let (roi, eta) = (theta[self.offsets[ROI] + m], theta[self.offsets[ETA] + m]);
+        let (roi, eta) = (theta[self.offsets[EFFECT] + m], theta[self.offsets[ETA] + m]);
         let dev = &theta[self.offsets[BETA_DEV] + m * n_geos..][..n_geos];
-        let d_beta: Vec<f64> =
-            (0..n_geos).map(|g| dot(&d[g * n_times..][..n_times], &c.transformed[g * n_times..])).collect();
+        let d_beta: Vec<f64> = (0..n_geos)
+            .map(|g| dot(&d[g * n_times..][..n_times], &c.transformed.output[g * n_times..]))
+            .collect();
 
         // Through the coefficients, to ROI, eta, the deviations and the unit outcomes.
         let mut d_unit = vec![0.0; n_geos];
         if self.normal_effects {
             let total: f64 = c.unit_outcome.iter().sum();
             let d_mean = d_beta.iter().sum::<f64>() / total;
-            grad[self.offsets[ROI] + m] += d_mean * self.spend[m];
+            grad[self.offsets[EFFECT] + m] += d_mean * self.effect_unit[m];
             for (g, d_unit) in d_unit.iter_mut().enumerate() {
                 // d(beta_g) / d(eta * dev_g), with the shared mean's response.
                 let d_effect = d_beta[g] - d_mean * c.unit_outcome[g];
@@ -498,10 +591,10 @@ impl Model {
                 *d_unit = -d_mean * c.beta[g];
             }
         } else {
-            // beta_g = roi * spend * e_g / sum(unit * e) with e_g = exp(eta * dev_g)
-            let outcome = roi * self.spend[m];
+            // beta_g = roi * effect_unit * e_g / sum(unit * e) with e_g = exp(eta * dev_g)
+            let outcome = roi * self.effect_unit[m];
             let d_log_scale = dot(&d_beta, &c.beta);
-            grad[self.offsets[ROI] + m] += d_log_scale / roi;
+            grad[self.offsets[EFFECT] + m] += d_log_scale / roi;
             for (g, d_unit) in d_unit.iter_mut().enumerate() {
                 let per_outcome = d_log_scale * c.beta[g] / outcome;
                 let d_effect = d_beta[g] * c.beta[g] - per_outcome * c.unit_outcome[g];
@@ -520,6 +613,9 @@ impl Model {
         }
         let slope_is_free = !matches!(self.priors[self.offsets[SLOPE] + m], Prior::Fixed(_));
         let mut d_hill = |xs: &[f64], d_out: &mut [f64]| {
+            if !self.saturates[m] {
+                return;
+            }
             let (mut d_ec, mut d_slope) = (0.0, 0.0);
             for (x, d) in xs.iter().zip(d_out) {
                 let (dx, dec) = hill_grad(*x, ec, slope);
@@ -532,42 +628,48 @@ impl Model {
             grad[self.offsets[EC] + m] += d_ec;
             grad[self.offsets[SLOPE] + m] += d_slope;
         };
-        let mut d_weights = vec![0.0; c.weights.len()];
+        let mut d_weights = vec![0.0; c.transformed.weights.len()];
         if self.hill_before_adstock {
-            let mut d_saturated = vec![0.0; c.intermediate.len()];
+            let mut d_saturated = vec![0.0; c.transformed.intermediate.len()];
             for ((media, d_media), d_saturated) in c
+                .transformed
                 .intermediate
                 .chunks(self.n_media_times)
                 .zip(d_media.chunks(n_times))
                 .zip(d_saturated.chunks_mut(self.n_media_times))
             {
-                adstock_back(media, &c.weights, d_media, &mut d_weights, Some(d_saturated));
+                adstock_back(media, &c.transformed.weights, d_media, &mut d_weights, Some(d_saturated));
             }
             d_hill(&self.media[m], &mut d_saturated);
         } else {
-            d_hill(&c.intermediate, &mut d_media);
+            d_hill(&c.transformed.intermediate, &mut d_media);
             for (media, d_media) in self.media[m].chunks(self.n_media_times).zip(d_media.chunks(n_times)) {
-                adstock_back(media, &c.weights, d_media, &mut d_weights, None);
+                adstock_back(media, &c.transformed.weights, d_media, &mut d_weights, None);
             }
         }
-        grad[self.offsets[ALPHA] + m] += dot(&d_weights, &c.d_weights);
+        grad[self.offsets[ALPHA] + m] += dot(&d_weights, &c.transformed.d_weights);
     }
 }
 
-/// What the backward pass of a channel needs from its forward pass.
-struct ChannelPass {
+pub(crate) struct Transformed {
     weights: Vec<f64>,
     d_weights: Vec<f64>,
     /// The input of the second transformation.
-    intermediate: Vec<f64>,
+    pub intermediate: Vec<f64>,
     /// `[geo][time]`
-    transformed: Vec<f64>,
-    /// Incremental outcome per unit of coefficient, by geo.
-    unit_outcome: Vec<f64>,
-    beta: Vec<f64>,
+    pub output: Vec<f64>,
 }
 
-fn dot(a: &[f64], b: &[f64]) -> f64 {
+/// What the backward pass of a channel needs from its forward pass.
+pub(crate) struct ChannelPass {
+    pub transformed: Transformed,
+    /// Incremental outcome per unit of coefficient, by geo.
+    unit_outcome: Vec<f64>,
+    /// `[geo]`
+    pub beta: Vec<f64>,
+}
+
+pub(crate) fn dot(a: &[f64], b: &[f64]) -> f64 {
     a.iter().zip(b).map(|(a, b)| a * b).sum()
 }
 
@@ -586,11 +688,12 @@ fn sd(x: &[f64]) -> f64 {
     (x.iter().map(|v| (v - m) * (v - m)).sum::<f64>() / x.len() as f64).sqrt()
 }
 
-/// Returns the values with mean 0 and standard deviation 1, and the original standard deviation.
-fn standardize(mut x: Vec<f64>) -> (Vec<f64>, f64) {
+/// Returns the values with mean 0 and standard deviation 1, and the original mean and
+/// standard deviation.
+fn standardize(mut x: Vec<f64>) -> (Vec<f64>, f64, f64) {
     let (m, sd) = (mean(&x), sd(&x));
     x.iter_mut().for_each(|v| *v = if sd == 0.0 { 0.0 } else { (*v - m) / sd });
-    (x, sd)
+    (x, m, sd)
 }
 
 /// Rejects variables that the geo or time effects would absorb.

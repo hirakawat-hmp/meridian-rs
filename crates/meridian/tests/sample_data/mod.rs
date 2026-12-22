@@ -22,8 +22,40 @@ pub fn load(geo: bool, revenue: bool, media_only_dates: usize) -> InputData {
                 spend: format!("Channel{i}_spend"),
             })
             .collect(),
+        organic_media: vec![],
     };
     InputData::from_csv(blank_early_dates(&csv, media_only_dates).as_bytes(), &columns).unwrap()
+}
+
+/// The data of a stage of Meridian's full-funnel notebook.
+#[allow(dead_code)]
+pub fn load_funnel(stage: usize) -> InputData {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/geo_full_funnel_data.csv");
+    let channels: &[&str] = if stage == 1 {
+        &["AwarenessVideo"]
+    } else {
+        &["PerformanceNative", "PerformanceDisplay", "AwarenessVideo"]
+    };
+    let final_only = |name: &str| (stage == 2).then(|| name.to_string());
+    let columns = Columns {
+        geo: Some("geo".into()),
+        time: "time".into(),
+        kpi: if stage == 1 { "BrandedGQV_control" } else { "conversions" }.into(),
+        kpi_type: KpiType::NonRevenue,
+        revenue_per_kpi: final_only("revenue_per_conversion"),
+        population: Some("population".into()),
+        controls: final_only("GenericGQV_control").into_iter().collect(),
+        channels: channels
+            .iter()
+            .map(|name| ChannelColumns {
+                name: name.to_string(),
+                media: format!("{name}_impression"),
+                spend: format!("{name}_spend"),
+            })
+            .collect(),
+        organic_media: final_only("BrandedGQV_control").into_iter().collect(),
+    };
+    InputData::from_csv(std::fs::File::open(path).unwrap(), &columns).unwrap()
 }
 
 /// Empties the KPI, controls and spend on the first `n` dates.

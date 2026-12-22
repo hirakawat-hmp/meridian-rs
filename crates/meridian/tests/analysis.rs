@@ -1,0 +1,199 @@
+//! Checks analysis and optimization against Meridian 2.3.0. See `reference/analysis.py`.
+
+use meridian::analysis::{Analyzer, PaidMetrics, Scope, Stat};
+use meridian::model::{MediaEffects, Model, ModelSpec};
+use meridian::optimize::{Goal, Options, optimize};
+use meridian::prior::Prior;
+use meridian::sample::ChainDraws;
+use meridian::transform::{Decay, Knots};
+use serde_json::Value;
+
+mod sample_data;
+use sample_data::{load, load_funnel};
+
+const MEDIATOR: &str = "BrandedGQV_control";
+
+fn reference() -> Value {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/analysis.json");
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// All numbers in nested arrays, in order.
+fn flat(v: &Value) -> Vec<f64> {
+    match v {
+        Value::Array(items) => items.iter().flat_map(flat).collect(),
+        v => vec![v.as_f64().unwrap_or(f64::NAN)],
+    }
+}
+
+fn chains(model: &Model, chains: &Value) -> Vec<ChainDraws> {
+    let draw = |parameters: &Value| {
+        let mut theta = model.constrain(&vec![0.0; model.dim()]);
+        for (name, values) in parameters.as_object().unwrap() {
+            theta[model.range(name).unwrap()].copy_from_slice(&flat(values));
+        }
+        theta
+    };
+    let chain = |draws: &Value| ChainDraws {
+        draws: draws.as_array().unwrap().iter().map(draw).collect(),
+        ..Default::default()
+    };
+    chains.as_array().unwrap().iter().map(chain).collect()
+}
+
+#[track_caller]
+fn check(what: &str, ours: &[f64], theirs: &Value) {
+    let theirs = flat(theirs);
+    assert_eq!(ours.len(), theirs.len(), "{what}");
+    for (i, (a, b)) in ours.iter().zip(&theirs).enumerate() {
+        let same = (a - b).abs() <= 1e-7 * b.abs().max(1e-6) || (a.is_nan() && b.is_nan());
+        assert!(same, "{what}[{i}] is {a}, expected {b}");
+    }
+}
+
+fn list(stats: impl IntoIterator<Item = Stat>) -> Vec<f64> {
+    stats.into_iter().flat_map(|s| [s.mean, s.median, s.ci_low, s.ci_high]).collect()
+}
+
+fn check_analysis(name: &str, a: &Analyzer, scope: &Scope, expected: &Value) {
+    let nan = Stat { mean: f64::NAN, median: f64::NAN, ci_low: f64::NAN, ci_high: f64::NAN };
+    let n_paid = expected["paid"]["roi"].as_array().unwrap().len() - 1;
+    let paid = a.paid_metrics(scope, &vec![1.0; n_paid]).unwrap();
+    let stat = |key: &str, f: &dyn Fn(&PaidMetrics) -> Option<Stat>| {
+        let ours = list(paid.iter().map(|p| f(p).unwrap_or(nan)));
+        check(&format!("{name} {key}"), &ours, &expected["paid"][key]);
+    };
+    stat("incremental_outcome", &|p| Some(p.incremental_outcome));
+    stat("pct_of_contribution", &|p| Some(p.pct_of_contribution));
+    stat("roi", &|p| Some(p.roi));
+    stat("cpik", &|p| Some(p.cpik));
+    stat("mroi", &|p| p.mroi);
+    stat("mcpik", &|p| p.mcpik);
+    stat("effectiveness", &|p| p.effectiveness);
+    let number = |key: &str, f: &dyn Fn(&PaidMetrics) -> f64| {
+        check(&format!("{name} {key}"), &paid.iter().map(f).collect::<Vec<_>>(), &expected["spend"][key]);
+    };
+    number("spend", &|p| p.spend);
+    number("pct_of_spend", &|p| p.pct_of_spend);
+    number("impressions", &|p| p.impressions);
+    number("pct_of_impressions", &|p| p.pct_of_impressions);
+    number("cpm", &|p| p.cpm);
+
+    if let Some(expected) = expected.get("organic") {
+        let organic = a.organic_metrics(scope).unwrap();
+        let outcome = list(organic.iter().map(|o| o.incremental_outcome));
+        check("organic outcome", &outcome, &expected["incremental_outcome"]);
+        let share = list(organic.iter().map(|o| o.pct_of_contribution));
+        check("organic share", &share, &expected["pct_of_contribution"]);
+        let effectiveness = list(organic.iter().map(|o| o.effectiveness));
+        check("organic effectiveness", &effectiveness, &expected["effectiveness"]);
+    }
+
+    let baseline = a.baseline(scope).unwrap();
+    check("baseline", &list([baseline.outcome]), &expected["baseline"]["baseline_outcome"]);
+    check(
+        "baseline share",
+        &list([baseline.pct_of_contribution]),
+        &expected["baseline"]["pct_of_contribution"],
+    );
+    check("negative baseline", &[baseline.negative_probability], &expected["negative_baseline"]);
+
+    let curves = a.response_curves(scope, &[0.0, 0.5, 1.7]).unwrap();
+    let points = || (0..3).flat_map(|k| curves.iter().map(move |c| c.points[k]));
+    check("curve spend", &points().map(|p| p.0).collect::<Vec<_>>(), &expected["curves"]["spend"]);
+    let outcomes: Vec<f64> = points().flat_map(|p| [p.1.mean, p.1.ci_low, p.1.ci_high]).collect();
+    check("curve outcome", &outcomes, &expected["curves"]["outcome"]);
+
+    let target = |goal: &str| expected["targets"][goal].as_f64().unwrap();
+    for (key, goal) in [
+        ("fixed", Goal::FixedBudget(None)),
+        ("roi", Goal::TargetRoi(target("roi"))),
+        ("mroi", Goal::TargetMroi(target("mroi"))),
+    ] {
+        let options = Options { goal, scope: scope.clone(), ..Default::default() };
+        let result = optimize(a, &options).unwrap();
+        for (when, metrics) in [("before", &result.before), ("after", &result.after)] {
+            let (metrics, expected) = (&metrics[..n_paid], &expected["optimize"][key][when]);
+            let what = format!("{name} {key} {when}");
+            check(&what, &metrics.iter().map(|m| m.spend).collect::<Vec<_>>(), &expected["spend"]);
+            check(&what, &list(metrics.iter().map(|m| m.incremental_outcome)), &expected["outcome"]);
+            check(&what, &list(metrics.iter().map(|m| m.roi)), &expected["roi"]);
+        }
+    }
+}
+
+#[test]
+fn full_funnel_matches_meridian() {
+    let expected = &reference()["funnel"];
+    let mut spec = ModelSpec { knots: Knots::Count(36), ..Default::default() };
+    let stage_1 = Model::new(&load_funnel(1), &spec).unwrap();
+    spec.unsaturated_channels = vec![MEDIATOR.into()];
+    spec.population_scaled_controls = vec!["GenericGQV_control".into()];
+    let stage_2 = Model::new(&load_funnel(2), &spec).unwrap();
+    let draws_1 = chains(&stage_1, &expected["draws"][0]);
+    let draws_2 = chains(&stage_2, &expected["draws"][1]);
+    let funnel =
+        Analyzer::new(&stage_2, &draws_2).unwrap().with_mediator(MEDIATOR, &stage_1, &draws_1).unwrap();
+    check_analysis("funnel", &funnel, &Scope::default(), expected);
+
+    let scope = Scope { confidence_level: 0.8, ..Default::default() };
+    let rows = funnel.roi_decomposition(&scope).unwrap();
+    let ours: Vec<f64> = rows
+        .iter()
+        .flat_map(|r| [r.indirect, r.remaining, r.total])
+        .flat_map(|s| [s.mean, s.ci_low, s.ci_high])
+        .collect();
+    check("ROI decomposition", &ours, &expected["roi_decomposition"]);
+
+    let decay = funnel.adstock_decay(0.8);
+    for (i, part) in ["indirect", "remaining", "total"].into_iter().enumerate() {
+        let n_lags = decay[0].len();
+        let by_lag = (0..n_lags).flat_map(|t| decay.iter().map(move |channel| &channel[t]));
+        let ours = list(by_lag.map(|d| [d.indirect, d.remaining, d.total][i]));
+        check(&format!("{part} decay"), &ours, &expected["adstock_decay"][i]);
+    }
+}
+
+/// The other order of the transformations, normal effects, media before the first KPI, and
+/// some geos and dates only.
+#[test]
+fn single_model_matches_meridian() {
+    let expected = &reference()["single"];
+    let mut spec = ModelSpec {
+        knots: Knots::Count(10),
+        media_effects: MediaEffects::Normal,
+        hill_before_adstock: true,
+        max_lag: 12,
+        adstock_decay: vec![Decay::Geometric, Decay::Binomial, Decay::Geometric, Decay::Binomial],
+        ..Default::default()
+    };
+    spec.priors.slope_m = vec![Prior::LogNormal { mu: 0.2, sigma: 0.4 }];
+    let model = Model::new(&load(true, true, 5), &spec).unwrap();
+    let draws = chains(&model, &expected["draws"][0]);
+    let date = |i: usize| expected["times"][i].as_str().map(String::from);
+    let scope = Scope {
+        geos: Some(vec!["Geo3".into(), "Geo17".into()]),
+        start: date(0),
+        end: date(1),
+        use_kpi: false,
+        confidence_level: 0.8,
+    };
+    check_analysis("single", &Analyzer::new(&model, &draws).unwrap(), &scope, expected);
+}
+
+#[test]
+fn rejects_a_mediator_that_does_not_fit() {
+    let spec = ModelSpec { knots: Knots::Count(3), ..Default::default() };
+    let stage_1 = Model::new(&load_funnel(1), &spec).unwrap();
+    let stage_2 = Model::new(&load_funnel(2), &spec).unwrap();
+    let draws = |model: &Model| {
+        vec![ChainDraws { draws: vec![model.constrain(&vec![0.0; model.dim()])], ..Default::default() }]
+    };
+    let (draws_1, draws_2) = (draws(&stage_1), draws(&stage_2));
+    let error = |name| {
+        let funnel = Analyzer::new(&stage_2, &draws_2).unwrap().with_mediator(name, &stage_1, &draws_1);
+        funnel.err().unwrap().to_string()
+    };
+    assert!(error("AwarenessVideo").contains("must be an organic channel"));
+    assert!(error(MEDIATOR).contains("unsaturated_channels"));
+}

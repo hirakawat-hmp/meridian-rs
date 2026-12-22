@@ -6,7 +6,7 @@ use meridian::transform::{Decay, Knots};
 use serde_json::Value;
 
 mod sample_data;
-use sample_data::{CONTROLS, load};
+use sample_data::{CONTROLS, load, load_funnel};
 
 fn case(name: &str) -> Model {
     let mut spec = ModelSpec { knots: Knots::Count(10), ..Default::default() };
@@ -31,6 +31,16 @@ fn case(name: &str) -> Model {
             spec.population_scaled_controls = vec![CONTROLS[1].into()];
         }
         "geo_sampled_slope" => spec.priors.slope_m = sampled_slope,
+        "organic" => return Model::new(&load_funnel(2), &spec).unwrap(),
+        "organic_unsaturated" => {
+            spec.media_effects = MediaEffects::Normal;
+            spec.unsaturated_channels = vec!["BrandedGQV_control".into(), "AwarenessVideo".into()];
+            let geometric = Decay::Geometric;
+            spec.adstock_decay = vec![geometric, geometric, geometric, Decay::Binomial];
+            spec.hill_before_adstock = true;
+            spec.population_scaled_controls = vec!["GenericGQV_control".into()];
+            return Model::new(&load_funnel(2), &spec).unwrap();
+        }
         _ => panic!("unknown case {name}"),
     }
     Model::new(&load(data.0, data.1, data.2), &spec).unwrap()
@@ -80,7 +90,7 @@ fn density_and_gradient_match_meridian() {
 /// Covers the map to the unbounded space, which the reference does not.
 #[test]
 fn unbounded_gradient_matches_finite_differences() {
-    for name in ["national", "geo_options"] {
+    for name in ["national", "geo_options", "organic"] {
         let model = case(name);
         let q: Vec<f64> = (0..model.dim()).map(|i| (i as f64 * 0.7).sin() * 0.5).collect();
         let mut grad = vec![0.0; q.len()];

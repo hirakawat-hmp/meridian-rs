@@ -25,7 +25,7 @@ impl Default for SampleSettings {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ChainDraws {
     /// Full parameter vectors; see [`Model::range`].
     pub draws: Vec<Vec<f64>>,

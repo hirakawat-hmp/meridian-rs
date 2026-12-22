@@ -42,6 +42,28 @@ def load_data(geo, revenue=True, media_only_dates=0):
   ).load()
 
 
+def load_funnel(stage):
+  """The data of a stage of Meridian's full-funnel notebook."""
+  if stage == 1:
+    channels = ["AwarenessVideo"]
+    columns = dict(kpi="BrandedGQV_control")
+  else:
+    channels = ["PerformanceNative", "PerformanceDisplay", "AwarenessVideo"]
+    columns = dict(
+        kpi="conversions", revenue_per_kpi="revenue_per_conversion",
+        controls=["GenericGQV_control"], organic_media=["BrandedGQV_control"])
+  media = [f"{c}_impression" for c in channels]
+  spend = [f"{c}_spend" for c in channels]
+  return load.DataFrameDataLoader(
+      df=pd.read_csv(DATA / "geo_full_funnel_data.csv"),
+      kpi_type="non_revenue",
+      coord_to_columns=load.CoordToColumns(
+          time="time", geo="geo", population="population", media=media, media_spend=spend, **columns),
+      media_to_channel=dict(zip(media, channels)),
+      media_spend_to_channel=dict(zip(spend, channels)),
+  ).load()
+
+
 def evaluate(data, model_spec, n_points=3):
   import jax
 
@@ -52,6 +74,7 @@ def evaluate(data, model_spec, n_points=3):
   national = n_geos == 1
   slope_fixed = ctx.prior_broadcast.has_deterministic_param("slope_m")
   fixed = {"beta_gm_dev", "gamma_gc_dev", "eta_m", "xi_c", "tau_g_excl_baseline"} if national else set()
+  fixed.add("slope_om")
   if slope_fixed:
     fixed.add("slope_m")
   rng = np.random.default_rng(1)
@@ -71,6 +94,15 @@ def evaluate(data, model_spec, n_points=3):
         "xi_c": rng.uniform(0.1, 1, size=n_controls) * (not national),
         "gamma_gc_dev": rng.normal(size=(n_geos, n_controls)) * (not national),
     }
+    if n_organic := ctx.n_organic_media_channels:
+      theta |= {
+          "alpha_om": rng.uniform(0.05, 0.95, size=n_organic),
+          "ec_om": rng.uniform(0.2, 3, size=n_organic),
+          "eta_om": rng.uniform(0.1, 1, size=n_organic),
+          "slope_om": np.ones(n_organic),
+          "beta_gom_dev": rng.normal(size=(n_geos, n_organic)),
+          "contribution_om": rng.uniform(0.005, 0.1, size=n_organic),
+      }
     theta = {k: np.asarray(v, dtype=np.float64) for k, v in theta.items()}
     value, grad = jax.value_and_grad(lambda x: density.log_prob(**x))(theta)
     keep = [k for k in theta if k not in fixed]
@@ -106,5 +138,17 @@ if __name__ == "__main__":
               population_scaled_controls=[CONTROLS[1]],
           )),
       "geo_sampled_slope": evaluate(load_data(geo=True), spec.ModelSpec(prior=sampled_slope, knots=10)),
+      "organic": evaluate(load_funnel(2), spec.ModelSpec(knots=10), n_points=2),
+      "organic_unsaturated": evaluate(
+          load_funnel(2),
+          spec.ModelSpec(
+              media_effects_dist="normal",
+              knots=10,
+              saturation_spec={"BrandedGQV_control": "none", "AwarenessVideo": "none"},
+              adstock_decay_spec={"BrandedGQV_control": "binomial"},
+              hill_before_adstock=True,
+              population_scaled_controls=["GenericGQV_control"],
+          ),
+          n_points=2),
   }
   (DATA / "density.json").write_text(json.dumps(cases))

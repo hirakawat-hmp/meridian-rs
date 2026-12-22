@@ -1,6 +1,7 @@
-`national_media.csv` and `geo_media.csv` are Meridian's simulated sample data,
+`national_media.csv`, `geo_media.csv` and `geo_full_funnel_data.csv` are Meridian's simulated sample data,
 copied unchanged from `meridian/data/simulated_data/csv` in
 [google/meridian](https://github.com/google/meridian/tree/v2.3.0) v2.3.0
 (Copyright The Meridian Authors, Apache License 2.0).
 
-`density.json` is written by `reference/density.py`.
+`density.json` is written by `reference/density.py`, and `analysis.json` by
+`reference/analysis.py`.

@@ -2,13 +2,19 @@
 
 [Google Meridian](https://github.com/google/meridian) 2.3.0 をRustで書き直し、MCPサーバーとして提供するためのリポジトリです。
 
-## 今できること(段階1: 基本モデル)
+## 今できること(段階2: フルファネルまで)
 
-`crates/meridian` に、CSVの読み込み、全国・地域別モデル、有料メディア、アドストック、Hill、ノット、ROI事前分布、NUTSによる学習があります。
+`crates/meridian` はファイルやOSに依存しないライブラリです。
+
+- `data` / `model` / `sample`: CSVの読み込み、全国・地域別モデル、有料・オーガニックメディア、アドストック、Hill(チャネルごとに無効化可)、ノット、ROI事前分布、NUTSによる学習
+- `analysis`: 貢献度、ROI、限界ROI、CPIK、ベースライン、反応曲線
+- `optimize`: 予算最適化(固定予算、目標ROI、目標限界ROI)
+- フルファネル: `Analyzer::with_mediator` で指名検索などの中間指標のモデルをつなぐと、上の分析と最適化に間接効果が加わる。`roi_decomposition` と `adstock_decay` で間接効果とそれ以外に分けられる
 
 ```sh
-cargo test                                     # 本家の対数密度・勾配との照合を含む
+cargo test                                     # 本家の対数密度・勾配・分析結果との照合を含む
 cargo run --release --example fit national     # サンプルデータで学習し、結果をJSONで出力(geoも可)
+cargo run --release --example funnel           # 本家のフルファネルのノートブックと同じ分析と最適化
 ```
 
 ## 本家との比較
@@ -18,6 +24,7 @@ cargo run --release --example fit national     # サンプルデータで学習�
 ```sh
 # tests/data/density.json(本家の対数密度と勾配)を作り直す
 MERIDIAN_BACKEND=jax uv run --python 3.12 --with google-meridian==2.3.0 density.py
+# tests/data/analysis.json(本家の分析と最適化の結果)を作り直す。手順はanalysis.pyの冒頭
 # 両方で学習し、ROIなどの事後分布を並べる
 uv run --python 3.12 --with google-meridian==2.3.0 posterior.py national
 ```
