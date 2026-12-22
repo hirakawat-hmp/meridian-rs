@@ -315,6 +315,9 @@ impl Fitted {
                     Check::RoiConsistency => "the ROI of some channels is in the tail of its prior",
                     Check::ImplausibleRoi => "the ROI of some channels is implausible for their spend",
                     Check::HighVariance => "the ROI of some channels with much spend is very uncertain",
+                    Check::PotentialBias if check.channels.is_empty() => {
+                        "there are no controls: a confounder may be missing"
+                    }
                     Check::PotentialBias => {
                         "some channels correlate with no control: a confounder may be missing"
                     }
