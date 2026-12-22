@@ -30,7 +30,7 @@ If the documentation recommends one of these, say that it is not available here.
 | `sample_posterior` | `fit_model`, `get_run` |
 | `ModelReviewer` | `get_results`, kind `health` |
 | `Analyzer`, `MediaSummary`, `ModelFit` | `get_results` |
-| `Summarizer` | `create_report` |
+| `Summarizer` | `create_report`, and `create_eda_report` before the fit |
 | `BudgetOptimizer` | `optimize_budget` |
 | `save_meridian`, `load_meridian` | Models are kept. `list_items` finds them. |
 

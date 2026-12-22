@@ -191,7 +191,7 @@ pub async fn run() -> Result<()> {
         .route("/projects/{id}/models/{model_id}/scenario", get(page))
         .route("/projects/{id}/reports/{file}", get(report))
         .route("/api/instance", get(|State(app): State<Arc<App>>| async move { app.instance.id.clone() }))
-        .route("/api/projects", get(|| async { answer(|s| Ok(json!(s.list(Kind::Projects, None)?))) }))
+        .route("/api/projects", get(projects))
         .route("/api/projects/{id}", get(project))
         .route("/api/runs/{id}/cancel", post(cancel))
         .route("/api/inbox/{name}", post(upload).layer(DefaultBodyLimit::max(MAX_UPLOAD)))
@@ -251,6 +251,26 @@ async fn page() -> Response {
     ([(header::CONTENT_SECURITY_POLICY, PAGE_POLICY)], Html(PAGE)).into_response()
 }
 
+async fn projects() -> Response {
+    answer(|store| {
+        let mut projects = store.list(Kind::Projects, None)?;
+        for project in &mut projects {
+            let id = project["id"].as_str().map(String::from);
+            let count = |kind| store.list(kind, id.as_deref()).map(|l| l.len());
+            let (n_datasets, n_reports) = (count(Kind::Datasets)?, count(Kind::Reports)?);
+            project["n_datasets"] = json!(n_datasets);
+            project["n_reports"] = json!(n_reports);
+            let runs = store.list(Kind::Runs, id.as_deref())?;
+            if let Some(run) = runs.iter().find(|r| r["status"] == "running" || r["status"] == "starting") {
+                let progress = tools::run_status(store, run["id"].as_str().unwrap_or_default())?;
+                let number = |field: &str| progress[field].as_f64().unwrap_or(0.0);
+                project["running"] = json!((100.0 * number("done") / number("total").max(1.0)).floor());
+            }
+        }
+        Ok(json!(projects))
+    })
+}
+
 async fn project(Path(id): Path<String>) -> Response {
     answer(|store| {
         let project = store.list(Kind::Projects, Some(&id))?.pop();
@@ -277,12 +297,17 @@ async fn report(Path((id, file)): Path<(String, String)>) -> Response {
         // Only names from the list, so that no path can lead elsewhere.
         let reports = store.list(Kind::Reports, Some(&id))?;
         let path = store.home.join("reports").join(&file);
-        if !reports.iter().any(|r| r["path"] == json!(path)) {
+        if !reports.iter().any(|r| [&r["path"], &r["pptx_path"]].contains(&&json!(path))) {
             return Err(Error::new("not_found", "there is no such report"));
         }
-        Ok(fs::read_to_string(path)?)
+        Ok(fs::read(path)?)
     };
     match Store::open().and_then(|store| read(&store)) {
+        Ok(pptx) if file.ends_with(".pptx") => {
+            let kind = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+            ([(header::CONTENT_TYPE, kind), (header::CONTENT_DISPOSITION, "attachment")], pptx)
+                .into_response()
+        }
         Ok(html) => ([(header::CONTENT_SECURITY_POLICY, REPORT_POLICY)], Html(html)).into_response(),
         Err(e) => (status(&e), e.message).into_response(),
     }
@@ -323,13 +348,15 @@ async fn upload(Path(name): Path<String>, body: Bytes) -> Response {
 /// What the scenario planner shows of a model besides the numbers.
 async fn model(Path(id): Path<String>) -> Response {
     answer(|store| {
-        let sql = "SELECT r.name, r.dataset_id, m.summary_json FROM models m JOIN runs r ON r.id = m.run_id
-                   WHERE m.id = ?1";
-        let read = |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?));
-        let (name, dataset_id, summary): (String, String, String) = store.find("model", sql, &id, read)?;
+        let sql = "SELECT r.name, r.dataset_id, m.summary_json, p.name FROM models m
+                   JOIN runs r ON r.id = m.run_id JOIN datasets d ON d.id = r.dataset_id
+                   JOIN projects p ON p.id = d.project_id WHERE m.id = ?1";
+        let read = |r: &rusqlite::Row| Ok([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?]);
+        let [name, dataset_id, summary, project]: [String; 4] = store.find("model", sql, &id, read)?;
         let data = Dataset::load(store, &dataset_id)?.data()?;
         Ok(json!({
             "name": name,
+            "project": project,
             "summary": from_json::<Value>(&summary)?,
             "dates": data.times,
             "outcome": if data.revenue_per_kpi.is_some() { "revenue" } else { "kpi" },

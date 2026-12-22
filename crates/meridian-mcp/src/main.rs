@@ -5,8 +5,11 @@ mod dashboard;
 mod dataset;
 mod error;
 mod fit;
+mod pages;
+mod pptx;
 mod process;
 mod report;
+mod slide;
 mod store;
 mod tools;
 

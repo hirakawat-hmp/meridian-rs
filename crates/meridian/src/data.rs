@@ -428,8 +428,8 @@ fn check_dates(dates: &[String]) -> Result<()> {
     }
 }
 
-/// Days since a fixed epoch in the Gregorian calendar.
-fn day_number(date: &str) -> Option<i64> {
+/// Days since a fixed epoch in the Gregorian calendar, for a `yyyy-mm-dd` date.
+pub fn day_number(date: &str) -> Option<i64> {
     let b = date.as_bytes();
     if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
         return None;

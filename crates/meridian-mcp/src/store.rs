@@ -153,20 +153,28 @@ impl Store {
         Ok(())
     }
 
-    /// Reports are files alone: `<model_id>-<time>.html`.
+    /// Reports are files alone: `<id>-<time>.html` with the id of a model, or of a dataset if
+    /// it is on the data before the fit. Most have a `.pptx` of the same name.
     fn reports(&self, project_id: Option<&str>) -> Result<Vec<Value>> {
-        let models = self.list(Kind::Models, project_id)?;
+        let models = self.list(Kind::Models, project_id)?.into_iter().map(|m| ("model_id", m));
+        let datasets = self.list(Kind::Datasets, project_id)?.into_iter().map(|d| ("dataset_id", d));
+        let subjects: Vec<_> = models.chain(datasets).collect();
         let mut out = vec![];
         for entry in fs::read_dir(self.home.join("reports"))? {
             let entry = entry?;
             let name = entry.file_name().to_string_lossy().into_owned();
-            let model = models.iter().find(|m| m["id"].as_str().is_some_and(|id| name.starts_with(id)));
-            let Some(model) = model else { continue };
+            let is_on = |s: &&(&str, Value)| s.1["id"].as_str().is_some_and(|id| name.starts_with(id));
+            let Some((kind, subject)) = subjects.iter().find(is_on).filter(|_| name.ends_with(".html"))
+            else {
+                continue;
+            };
+            let pptx = entry.path().with_extension("pptx");
             let modified = entry.metadata()?.modified()?.duration_since(std::time::UNIX_EPOCH);
             out.push(json!({
                 "path": entry.path(),
-                "model_id": model["id"],
-                "name": model["name"],
+                "pptx_path": pptx.exists().then_some(pptx),
+                *kind: subject["id"],
+                "name": subject["name"],
                 "created_at": self.time(modified.unwrap_or_default().as_secs())?,
             }));
         }

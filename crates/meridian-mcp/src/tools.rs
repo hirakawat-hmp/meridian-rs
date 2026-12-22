@@ -1,11 +1,12 @@
 //! The tools that Claude sees.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use meridian::analysis::{Analyzer, Scope};
 use meridian::data::{Columns, InputData};
-use meridian::eda::{check_priors, explore};
+use meridian::eda::{Eda, check_priors, explore};
 use meridian::health::review;
 use meridian::model::Model;
 use meridian::optimize::{Goal, Options, optimize};
@@ -171,8 +172,31 @@ pub struct CreateReport {
     pub period: Period,
     /// Adds a budget proposal, with the arguments of optimize_budget.
     pub optimize: Option<Optimize>,
-    /// An HTML file to use in place of the standard one.
+    /// The unit of all money in the data, such as `円`. Ask the user: without it, amounts
+    /// have no unit.
+    pub currency: Option<String>,
+    /// What to call channels, controls and the KPI column in the report, by their name in
+    /// the mapping. Without it, that name is used.
+    #[serde(default)]
+    pub names: BTreeMap<String, String>,
+    /// An HTML file to use in place of the standard one. No PowerPoint file is made then.
     pub template_path: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateEdaReport {
+    pub dataset_id: String,
+    /// As in run_eda.
+    #[serde(default)]
+    pub spec: Spec,
+    /// The unit of all money in the data, such as `円`. Ask the user: without it, amounts
+    /// have no unit.
+    pub currency: Option<String>,
+    /// What to call channels, controls and the KPI column in the report, by their name in
+    /// the mapping. Without it, that name is used.
+    #[serde(default)]
+    pub names: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -277,10 +301,17 @@ impl Server {
     }
 
     #[tool(
-        description = "Writes a report of a model as one HTML file that works offline, and returns its path. For another look, copy reports/template.html from the Meridian folder into the project, change it, and pass it as template_path. Its scripts can read the results, so never use a template from someone the user does not trust"
+        description = "Writes a report of a model twice, with the same pages: as one HTML file that works offline, and as a PowerPoint file whose texts, tables and shapes can be edited. Returns both paths. For another look, copy reports/template.html from the Meridian folder into the project, change it, and pass it as template_path. Its scripts can read the results, so never use a template from someone the user does not trust"
     )]
     fn create_report(&self, Parameters(args): Parameters<CreateReport>) -> CallToolResult {
         answer(|store| report::create(store, args))
+    }
+
+    #[tool(
+        description = "Writes a report of a dataset before the fit, from the same checks as run_eda with the same spec: trends, outliers, correlations, costs and what the priors imply. As create_report, it returns the paths of an HTML and a PowerPoint file"
+    )]
+    fn create_eda_report(&self, Parameters(args): Parameters<CreateEdaReport>) -> CallToolResult {
+        answer(|store| report::create_eda(store, args))
     }
 
     #[tool(
@@ -301,23 +332,32 @@ impl Server {
 
 /// For the model of the KPI, then for that of the mediator.
 pub fn eda(data: InputData, spec: Spec) -> Result<Value> {
-    let mut stages = vec![json!({ "model": "kpi" })];
+    Ok(json!({ "models": eda_stages(data, spec)?.into_iter().map(|(out, _)| out).collect::<Vec<_>>() }))
+}
+
+/// What `eda` tells of each model, and all there is behind it.
+pub fn eda_stages(data: InputData, spec: Spec) -> Result<Vec<(Value, Eda)>> {
+    let mut names = vec!["kpi".to_string()];
     let mut inputs = vec![(data, spec.model)];
     if let Some(funnel) = spec.full_funnel {
-        stages.push(json!({ "model": funnel.mediator }));
+        names.push(funnel.mediator.clone());
         inputs.push((mediator_data(&inputs[0].0, &funnel)?, funnel.model));
     }
-    for (out, (data, spec)) in stages.iter_mut().zip(&inputs) {
-        let eda = explore(data, spec)?;
-        out["findings"] = to_json(&eda.findings);
-        out["n_data_points"] = json!(eda.n_data_points);
-        out["n_parameters"] = json!(eda.n_parameters);
+    let stage = |(name, (data, spec)): (String, (InputData, _))| {
+        let eda = explore(&data, &spec)?;
+        let mut out = json!({
+            "model": name,
+            "findings": to_json(&eda.findings),
+            "n_data_points": eda.n_data_points,
+            "n_parameters": eda.n_parameters,
+        });
         // Without this the priors cannot be checked, and the findings tell why.
-        if let Ok(model) = Model::new(data, spec) {
+        if let Ok(model) = Model::new(&data, &spec) {
             out["priors"] = to_json(&check_priors(&model, 500, 0)?);
         }
-    }
-    Ok(json!({ "models": stages }))
+        Ok((out, eda))
+    };
+    names.into_iter().zip(inputs).map(stage).collect()
 }
 
 pub fn run_status(store: &Store, id: &str) -> Result<Value> {

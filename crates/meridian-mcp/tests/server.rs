@@ -114,8 +114,9 @@ impl Dashboard {
              Connection: close\r\n\r\n{body}"
         )
         .unwrap();
-        let mut answer = String::new();
-        stream.read_to_string(&mut answer).unwrap();
+        let mut answer = vec![];
+        stream.read_to_end(&mut answer).unwrap();
+        let answer = String::from_utf8_lossy(&answer);
         let (head, body) = answer.split_once("\r\n\r\n").unwrap();
         (head[9..12].parse().unwrap(), head.to_string(), body.to_string())
     }
@@ -177,7 +178,7 @@ fn a_funnel_from_file_to_budget() {
     let home = new_home("funnel");
     let mut server = Server::start(&home);
     let tools = server.request("tools/list", json!({}));
-    assert_eq!(tools["tools"].as_array().unwrap().len(), 12);
+    assert_eq!(tools["tools"].as_array().unwrap().len(), 13);
 
     let files = server.ok("find_csv", json!({}));
     let funnel = |f: &&Value| f["path"].as_str().unwrap().ends_with("geo_full_funnel_data.csv");
@@ -233,7 +234,9 @@ fn a_funnel_from_file_to_budget() {
 
     // Every number in a report is that of the tools.
     let args = json!({ "model_id": model_id, "optimize": { "bounds": bounds } });
-    let path = server.ok("create_report", args)["path"].as_str().unwrap().to_string();
+    let report = server.ok("create_report", args);
+    let path = report["path"].as_str().unwrap().to_string();
+    let pptx = std::fs::read(report["pptx_path"].as_str().unwrap()).unwrap();
     let html = std::fs::read_to_string(&path).unwrap();
     let start = html.find("id=\"meridian-data\">").unwrap() + "id=\"meridian-data\">".len();
     let embedded = &html[start..start + html[start..].find("</script>").unwrap()];
@@ -252,6 +255,10 @@ fn a_funnel_from_file_to_budget() {
     let reports = server.ok("list_items", json!({ "kind": "reports" }));
     assert_eq!(reports["items"].as_array().unwrap().len(), 2);
 
+    // Only the standard template has slides.
+    let slides = reports["items"].as_array().unwrap().iter().filter_map(|r| r["pptx_path"].as_str());
+    assert_eq!(slides.collect::<Vec<_>>(), [report["pptx_path"].as_str().unwrap()]);
+
     let project = server.ok("list_items", json!({ "kind": "projects" }))["items"][0]["id"].clone();
     let dashboard = open_dashboard(&mut server, json!({ "project_id": project }));
     let project = project.as_str().unwrap();
@@ -263,6 +270,10 @@ fn a_funnel_from_file_to_budget() {
     let (status, head, body) = dashboard.own(&format!("GET /projects/{project}/reports/{file}"), "");
     assert_eq!((status, body), (200, html));
     assert!(head.contains("sandbox allow-scripts;"), "{head}");
+    let file = file.replace(".html", ".pptx");
+    let (status, head, _) = dashboard.own(&format!("GET /projects/{project}/reports/{file}"), "");
+    assert!(status == 200 && head.contains("attachment"), "{head}");
+    assert!(head.contains(&format!("content-length: {}", pptx.len())), "{head}");
     for file in ["..%2Fmeridian.db", "template.html"] {
         assert_eq!(dashboard.own(&format!("GET /projects/{project}/reports/{file}"), "").0, 404);
     }
@@ -318,6 +329,8 @@ fn a_run_can_be_cancelled_or_die() {
     assert_eq!(dashboard.send(&line, &dashboard.host, "http://example.com", "").0, 403);
     assert_eq!(dashboard.send(&line, "example.com", "http://example.com", "").0, 403);
     assert_eq!(dashboard.send("GET /api/projects", "example.com", &own, "").0, 403);
+    let projects: Value = serde_json::from_str(&dashboard.own("GET /api/projects", "").2).unwrap();
+    assert!(projects[0]["running"].is_number() && projects[0]["n_datasets"] == 1, "{projects}");
     assert_eq!(dashboard.own(&line, "").0, 200);
     assert_eq!(server.wait(&run_id)["status"], "cancelled");
 
@@ -386,4 +399,64 @@ fn the_dashboard_stays_and_takes_files() {
     let text = std::fs::read_to_string(home.join("ui.json")).unwrap();
     assert_ne!(serde_json::from_str::<Value>(&text).unwrap()["id"], old["id"]);
     assert_eq!(new.own("GET /", "").0, 200);
+}
+
+/// The debug build checks the layout of each page that it writes.
+#[test]
+fn reports_on_awkward_data() {
+    let home = new_home("awkward");
+    let mut server = Server::start(&home);
+    std::fs::create_dir_all(home.join("inbox")).unwrap();
+    let mut names =
+        vec!["Brand_Awareness_Connected_TV_National".to_string(), "動画広告（認知・若年層向け）".into()];
+    names.extend((2..14).map(|i| format!("media_partner_{i:02}")));
+    let funnel = std::fs::read_to_string(data_dir().join("geo_full_funnel_data.csv")).unwrap();
+    let date = |cell: &&str| cell.len() == 10 && cell.starts_with("202") && cell.contains('-');
+    let dates: Vec<&str> = funnel.lines().skip(1).take(60).filter_map(|l| l.split(',').find(date)).collect();
+    // National with a KPI that is no revenue, and by geo with one.
+    for (label, geos, names) in [("national", 1, &names[..5]), ("geo", 3, &names[..])] {
+        let columns = names.iter().map(|n| format!("{n}_impression,{n}_spend")).collect::<Vec<_>>().join(",");
+        let mut csv = format!("geo,time,people,sales,price,{columns}\n");
+        for geo in 0..geos {
+            for (week, date) in dates.iter().enumerate() {
+                // The third channel never runs in the first weeks.
+                let noise = |k: usize| ((week * 7919 + geo * 104_729 + k * 1299) % 997) as f64 / 997.0;
+                let sales: f64 = 5e5 * (geo + 2) as f64 * (1.0 + noise(99));
+                csv += &format!("g{geo},{date},{},{sales},0.9", 1_000_000 * (geo + 1));
+                for k in 0..names.len() {
+                    let media = if k == 2 && week < 9 { 0.0 } else { 1e6 * noise(k) / (k + 1) as f64 };
+                    csv += &format!(",{media},{}", media * (0.01 + 0.001 * noise(k + 50)));
+                }
+                csv.push('\n');
+            }
+        }
+        let path = home.join(format!("inbox/{label}.csv"));
+        std::fs::write(&path, csv).unwrap();
+        let channels: Vec<_> = names.iter().map(|n| channel(n)).collect();
+        let mut mapping =
+            json!({ "time": "time", "kpi": "sales", "kpi_type": "non_revenue", "channels": channels });
+        if geos > 1 {
+            mapping["geo"] = json!("geo");
+            mapping["population"] = json!("people");
+            mapping["revenue_per_kpi"] = json!("price");
+        }
+        let args = json!({ "project": "Demo", "path": path, "name": label.repeat(20), "mapping": mapping });
+        let dataset_id = server.ok("register_dataset", args)["dataset_id"].clone();
+        let spec = json!({ "model": { "knots": { "count": 4 } } });
+        let args = json!({ "dataset_id": dataset_id, "spec": spec, "currency": "円" });
+        let eda = server.ok("create_eda_report", args.clone());
+        assert!(eda["n_pages"].as_u64().unwrap() >= 7, "{eda}");
+        let mut wrong = args;
+        wrong["names"] = json!({ "TV": "テレビ" });
+        assert_eq!(server.error("create_eda_report", wrong)["error"], "invalid_input");
+        let args = json!({ "dataset_id": dataset_id, "name": label, "spec": spec, "sampling": sampling(20) });
+        let run_id = server.ok("fit_model", args)["run_id"].clone();
+        let model_id = server.wait(&run_id)["model_id"].clone();
+        let args = json!({ "model_id": model_id, "optimize": {}, "currency": "円" });
+        let report = server.ok("create_report", args);
+        assert!(std::fs::read(report["pptx_path"].as_str().unwrap()).unwrap().starts_with(b"PK"));
+    }
+    let reports = server.ok("list_items", json!({ "kind": "reports" }));
+    let on_data = reports["items"].as_array().unwrap().iter().filter(|r| r["dataset_id"].is_string());
+    assert_eq!((on_data.count(), reports["items"].as_array().unwrap().len()), (2, 4));
 }

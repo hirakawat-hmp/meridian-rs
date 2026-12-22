@@ -80,6 +80,8 @@ anything else.
     group those that are alike.
 *   Compare `n_parameters` with `n_data_points`, and read `priors`: a high
     `negative_baseline_probability` means that the priors give media too much.
+*   If the user wants to share the state of the data, call `create_eda_report`
+    with the same `spec`.
 *   **CHECKPOINT**: the model settings and the findings that matter, with what
     you propose for each.
 

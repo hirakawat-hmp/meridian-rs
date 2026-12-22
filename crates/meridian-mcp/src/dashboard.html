@@ -4,245 +4,452 @@
 <meta name="viewport" content="width=device-width">
 <title>Meridian</title>
 <style>
-  :root { color-scheme: light dark; --line: light-dark(#ddd, #444); --soft: light-dark(#666, #aaa); }
-  body { font: 15px/1.6 system-ui, sans-serif; max-width: 60rem; margin: 2rem auto; padding: 0 1rem; }
-  h1 { font-size: 1.5rem; } h2 { font-size: 1.1rem; margin-top: 2rem; }
-  table { border-collapse: collapse; width: 100%; }
-  th, td { text-align: left; padding: .4rem .6rem; border-bottom: 1px solid var(--line); vertical-align: top; }
-  .soft { color: var(--soft); } .scroll { overflow-x: auto; }
-  #drop { border: 2px dashed var(--line); border-radius: 8px; padding: 1rem; margin-top: 2rem; }
-  #drop.over { border-color: currentColor; }
-  .number { text-align: right; white-space: nowrap; } input[type=range] { width: 9rem; vertical-align: middle; }
-  form { display: flex; flex-wrap: wrap; gap: .8rem; align-items: end; } input[type=number] { width: 8rem; }
+.lt { color-scheme: light; --bg:#ffffff; --ink:#1a1a1a; --sub:#5c5c5c; --mid:#8f8f8f; --pale:#dcdcdc; --hair:#ececec; --band:#cfcfcf; --red:#c8321e; --pink:#efb9b0; }
+.dk { color-scheme: dark; --bg:#161616; --ink:#f0f0f0; --sub:#b4b4b4; --mid:#8c8c8c; --pale:#3d3d3d; --hair:#2b2b2b; --band:#4f4f4f; --red:#ff6f55; --pink:#7a3325; }
+body { margin: 0; }
+.app { min-height: 100vh; box-sizing: border-box; background: var(--bg); color: var(--ink); font: 15px/1.6 'Hiragino Sans','Hiragino Kaku Gothic ProN','Yu Gothic Medium','Yu Gothic','YuGothic',Meiryo,'Noto Sans JP',sans-serif; font-variant-numeric: tabular-nums; }
+.app * { box-sizing: border-box; }
+.app a { color: inherit; text-underline-offset: 4px; }
+.app h1 { margin: 0; font-size: 28px; line-height: 1.35; font-weight: 700; }
+.app h2 { margin: 0; font-size: 18px; line-height: 1.5; font-weight: 700; }
+.app p { margin: 0; }
+.app :focus-visible { outline: 3px solid var(--red); outline-offset: 2px; }
+.app [hidden] { display: none !important; }
+.wide { max-width: 1184px; margin: 0 auto; padding: 0 32px; box-sizing: content-box !important; }
+.bar { border-bottom: 1px solid var(--ink); background: var(--bg); }
+.bar .wide { display: flex; align-items: center; gap: 12px; min-height: 44px; font-size: 13px; }
+.bar a, .bar b { display: inline-flex; align-items: center; min-height: 44px; }
+.bar i { font-style: normal; color: var(--mid); }
+.bar button { margin-left: auto; }
+.app button { font: inherit; font-weight: 700; color: var(--ink); background: transparent; border: 1px solid var(--ink); border-radius: 0; padding: 0 16px; min-height: 40px; cursor: pointer; white-space: nowrap; }
+.app button:hover { background: var(--hair); }
+.app button:disabled { color: var(--mid); border-color: var(--pale); cursor: default; background: transparent; }
+.app button.plain { border: 0; padding: 0; font-weight: 400; font-size: 13px; color: var(--sub); }
+.app button.plain:hover { background: transparent; text-decoration: underline; }
+.app button.main { background: var(--ink); color: var(--bg); }
+.app button.main:disabled { background: var(--pale); color: var(--sub); }
+.sub { color: var(--sub); }
+.note { color: var(--sub); font-size: 13px; line-height: 1.7; }
+.red { color: var(--red); }
+.problem { border-bottom: 1px solid var(--red); color: var(--red); font-weight: 700; }
+.problem .wide { padding-top: 12px; padding-bottom: 12px; }
+.top { padding-top: 32px; padding-bottom: 24px; }
+.top p { margin-top: 6px; font-size: 16px; color: var(--sub); }
+section { margin-top: 16px; padding-bottom: 32px; }
+.app table { width: 100%; border-collapse: collapse; border-bottom: 1px solid var(--ink); }
+.app th { font-size: 13px; font-weight: 400; color: var(--sub); text-align: left; padding: 8px 16px 6px 0; border-bottom: 1px solid var(--ink); vertical-align: bottom; }
+.app td { padding: 12px 16px 12px 0; border-bottom: 1px solid var(--pale); vertical-align: top; }
+.app tr:last-child td { border-bottom: 0; }
+.app td:last-child, .app th:last-child { padding-right: 0; }
+.app td small { display: block; font-size: 13px; color: var(--sub); }
+.app .num { text-align: right; white-space: nowrap; }
+.name { font-weight: 700; overflow-wrap: anywhere; }
+.scroll { overflow-x: auto; }
+.links { display: flex; flex-wrap: wrap; gap: 4px 20px; }
+.links a { font-weight: 700; }
+.run { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.run .track { flex: 0 1 200px; height: 6px; background: var(--pale); }
+.run .track i { display: block; height: 100%; background: var(--ink); }
+.run button { min-height: 32px; padding: 0 12px; font-size: 13px; }
+.empty { border-top: 1px solid var(--ink); border-bottom: 1px solid var(--ink); padding: 16px 0; color: var(--sub); }
+.drop { margin-top: 24px; border: 1px solid var(--mid); padding: 16px 20px; display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; }
+.drop.over { border-color: var(--red); outline: 2px solid var(--red); }
+.drop input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.drop label { display: inline-flex; align-items: center; min-height: 40px; padding: 0 16px; border: 1px solid var(--ink); font-weight: 700; cursor: pointer; }
+.drop input:focus-visible + label { outline: 3px solid var(--red); outline-offset: 2px; }
+.ask { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; border-top: 1px solid var(--pale); padding-top: 12px; }
+.ask q { font-weight: 700; quotes: '「' '」'; }
+.head { position: sticky; top: 0; z-index: 2; background: var(--bg); }
+.head .top { padding-top: 16px; padding-bottom: 12px; }
+.head p.red { color: var(--red); font-weight: 700; }
+.tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding-bottom: 8px; }
+.tools > button { margin-left: auto; }
+.app select, .app input[type=number] { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--mid); border-radius: 0; min-height: 40px; padding: 0 8px; }
+.plan { table-layout: fixed; min-width: 900px; }
+.plan td { vertical-align: middle; padding-top: 6px; padding-bottom: 6px; height: 52px; }
+.plan.sum td { height: 44px; padding-top: 2px; padding-bottom: 2px; }
+.plan td small { line-height: 1.4; }
+.axis { position: relative; display: block; height: 20px; }
+.axis span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+.axis span:first-child { transform: none; }
+.slide { position: relative; display: block; height: 40px; }
+.slide::before { content: ''; position: absolute; left: 50%; top: 8px; height: 24px; border-left: 1px solid var(--mid); }
+.app input[type=range] { appearance: none; -webkit-appearance: none; position: relative; width: 100%; height: 40px; margin: 0; background: transparent; cursor: ew-resize; }
+.app input[type=range]::-webkit-slider-runnable-track { height: 4px; background: var(--band); }
+.app input[type=range]::-moz-range-track { height: 4px; background: var(--band); }
+.app input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 10px; height: 26px; margin-top: -11px; background: var(--ink); border: 0; border-radius: 0; }
+.app input[type=range]::-moz-range-thumb { width: 10px; height: 26px; background: var(--ink); border: 0; border-radius: 0; }
+.tip { position: absolute; top: 32px; width: 0; height: 0; margin-left: -6px; border: 6px solid transparent; border-top: 0; border-bottom: 9px solid var(--ink); }
+.fig { position: relative; display: block; height: 28px; border-left: 1px solid var(--ink); }
+.fig b, .fig i, .fig u { position: absolute; display: block; }
+.fig b { top: 5px; height: 18px; background: var(--band); }
+.fig i { top: 1px; height: 26px; width: 3px; margin-left: -1.5px; background: var(--ink); }
+.fig u { top: 1px; height: 26px; border-left: 1px dashed var(--sub); }
+.now .fig b { background: var(--pink); } .now .fig i { background: var(--red); } .now strong { color: var(--red); }
+.stale .num, .stale .fig b, .stale .fig i { opacity: .45; }
+.form { display: flex; flex-wrap: wrap; align-items: end; gap: 12px 20px; margin-top: 10px; }
+.form label { font-size: 13px; color: var(--sub); }
+.form label span { display: flex; align-items: center; gap: 6px; font-size: 15px; color: var(--ink); }
+.form label.check { display: flex; align-items: center; gap: 8px; min-height: 40px; font-size: 15px; color: var(--ink); }
+.form input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--ink); }
+.advice { margin-top: 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; }
+.advice > div { flex: 1 1 480px; }
 </style>
-<nav><a href="/">プロジェクトの一覧</a></nav>
-<main></main>
-<section id="drop">
-  <label>CSVをここにドラッグするか、選んでください。<br><input type="file" accept=".csv" multiple></label>
-  <div id="dropped" role="status"></div>
-</section>
-<p id="problem" role="alert"></p>
+<div id="app"></div>
 <script>
 "use strict";
-const $ = s => document.querySelector(s);
 // Names come from the user's files, so they only ever become text.
 function el(tag, props = {}, ...children) {
-  const e = Object.assign(document.createElement(tag), props);
-  e.append(...children);
+  const { style, data, ...rest } = props;
+  const e = Object.assign(document.createElement(tag), rest);
+  if (style) Object.assign(e.style, style);
+  if (data) Object.assign(e.dataset, data);
+  e.append(...children.filter(c => c != null));
   return e;
 }
-const when = t => new Date(t).toLocaleString("ja-JP", { dateStyle: "medium", timeStyle: "short" });
-function table(heads, rows, none) {
-  if (!rows.length) return el("p", { className: "soft" }, none);
-  return el("div", { className: "scroll" }, el("table", {},
-    el("thead", {}, el("tr", {}, ...heads.map(h => el("th", { scope: "col" }, h)))),
-    el("tbody", {}, ...rows.map(r => el("tr", {}, ...r.map(c => el("td", {}, c ?? "")))))));
-}
-async function api(path, options) {
-  const r = await fetch("/api/" + path, options);
-  const body = await r.json();
-  if (!r.ok) throw new Error(body.message);
-  return body;
-}
-const STATUS = { starting: "開始中", running: "学習中", succeeded: "完了", failed: "失敗", cancelled: "中止", interrupted: "中断" };
+// `env` holds what differs between the real pages and the sample: root, path, go and fetch.
+function dashboard(env) {
+  const root = env.root, timers = [];
+  let alive = true;
+  const when = t => new Date(t).toLocaleString("ja-JP", { dateStyle: "medium", timeStyle: "short" });
+  const day = t => t.replace(/^(\d+)-0?(\d+)-0?(\d+)$/, "$1年$2月$3日");
+  async function api(path, options) {
+    const r = await env.fetch("/api/" + path, options);
+    const body = await r.json();
+    if (!r.ok) throw new Error(body.message);
+    return body;
+  }
+  const post = (path, body) => api(path, { method: "POST", body: JSON.stringify(body) });
 
-function runState(run) {
-  if (run.status === "failed") return `失敗: ${run.error ?? ""}`;
-  if (run.status !== "running" && run.status !== "starting") return STATUS[run.status];
-  const cancel = el("button", { type: "button" }, "中止");
-  cancel.onclick = async () => {
-    if (!confirm(`「${run.name}」の学習を中止しますか?途中の結果は残りません。`)) return;
-    cancel.disabled = true;
-    await attempt(() => api(`runs/${run.id}/cancel`, { method: "POST" }));
+  // ---- Theme: that of the computer until the button is pressed.
+  const system = matchMedia("(prefers-color-scheme: dark)");
+  let chosen = env.theme ?? null;
+  try { chosen ??= localStorage.getItem("theme"); } catch {}
+  const theme = el("button", { type: "button", className: "plain" });
+  function paint() {
+    const dark = chosen ? chosen === "dark" : system.matches;
+    root.className = "app " + (dark ? "dk" : "lt");
+    theme.textContent = dark ? "ライトにする" : "ダークにする";
+  }
+  theme.onclick = () => {
+    chosen = root.classList.contains("dk") ? "light" : "dark";
+    try { localStorage.setItem("theme", chosen); } catch {}
+    paint();
   };
-  const share = run.total ? run.done / run.total : 0;
-  return el("span", {}, `${STATUS[run.status]} ${Math.floor(share * 100)}% `,
-    el("progress", { value: share, ariaLabel: "学習の進み具合" }), " ", cancel);
-}
-function modelState({ summary }) {
-  const parts = [`R-hatの最大値 ${summary.max_rhat?.toFixed(2) ?? "–"}`, `発散 ${summary.n_divergent}回`];
-  const failed = summary.warnings.filter(w => w.status === "fail").length;
-  parts.push(failed ? `不合格の確認項目 ${failed}件` : summary.warnings.length ? `要確認 ${summary.warnings.length}件` : "確認項目はすべて合格");
-  return parts.join("、");
-}
+  system.addEventListener("change", paint);
 
-async function showProjects() {
-  const projects = await api("projects");
-  $("main").replaceChildren(el("h1", {}, "プロジェクト"), table(["名前", "作成"],
-    projects.map(p => [el("a", { href: `/projects/${p.id}` }, p.name), when(p.created_at)]),
-    "まだありません。ClaudeにCSVの登録を頼むと、ここに出ます。"));
-}
-async function showProject(id) {
-  const d = await api(`projects/${id}`);
-  document.title = `${d.project.name} – Meridian`;
-  $("main").replaceChildren(el("h1", {}, d.project.name),
-    el("h2", {}, "データ"), table(["名前", "期間", "地域", "チャネル", "登録"], d.datasets.map(x => [x.name,
-      `${x.summary.first_date}〜${x.summary.last_date}`, String(x.summary.n_geos), x.summary.channels.join("、"), when(x.created_at)]),
-      "まだありません。"),
-    el("h2", {}, "学習"), table(["名前", "状態", "開始"], d.runs.map(r => [r.name, runState(r), when(r.created_at)]),
-      "まだありません。Claudeに学習を頼んでください。"),
-    el("h2", {}, "モデル"), table(["名前", "確認", "作成", ""], d.models.map(m => [m.name, modelState(m), when(m.created_at),
-      el("a", { href: `/projects/${id}/models/${m.id}/scenario` }, "シナリオを試す")]), "まだありません。"),
-    el("h2", {}, "レポート"), table(["モデル", "作成"], d.reports.map(r => [
-      el("a", { href: `/projects/${id}/reports/${encodeURIComponent(r.path.split(/[\\/]/).pop())}`, target: "_blank", rel: "noopener" }, r.name),
-      when(r.created_at)]), "まだありません。Claudeにレポートの作成を頼んでください。"));
-}
+  const crumbs = el("div", { className: "wide" });
+  const problemText = el("div", { className: "wide" });
+  const problem = el("div", { className: "problem", role: "alert", hidden: true }, problemText);
+  const main = el("main");
+  root.replaceChildren(el("nav", { className: "bar", ariaLabel: "現在の場所" }, crumbs), problem, main);
+  paint();
+  function place(...steps) {
+    const parts = steps.flatMap(([name, href], i) => [i ? el("i", { ariaHidden: "true" }, "/") : null,
+      href ? el("a", { href }, name) : el("b", { ariaCurrent: "page" }, name)]);
+    crumbs.replaceChildren(...parts.filter(Boolean), theme);
+    if (!env.sample) document.title = `${steps.at(-1)[0]} – Meridian`;
+  }
+  function say(text) { problemText.textContent = text; problem.hidden = !text; }
+  async function attempt(work) {
+    try { await work(); say(""); return true; }
+    catch (e) {
+      say(e instanceof TypeError ? "管理画面につながりません。Claudeに「管理画面を開いて」と頼んでください。" : e.message);
+      return false;
+    }
+  }
+  const wide = (cls, ...c) => el("div", { className: `wide ${cls}` }, ...c);
+  function table(heads, rows, widths = []) {
+    return el("div", { className: "scroll" }, el("table", {},
+      el("thead", {}, el("tr", {}, ...heads.map((h, i) => el("th", { scope: "col", style: { width: widths[i] ?? "" } }, h)))),
+      el("tbody", {}, ...rows.map(r => el("tr", {}, ...r.map(c => el("td", {}, ...[c].flat())))))));
+  }
+  const empty = t => el("p", { className: "empty" }, t);
+  const small = t => el("small", {}, t);
 
-// The scenario planner. All conditions are in the address, so that a bookmark keeps them.
-const amount = x => x == null ? "–" : Math.round(x).toLocaleString("ja-JP");
-const ratio = x => x == null ? "–" : x.toFixed(2);
-const range = (s, f) => `${f(s.mean)}(${f(s.ci_low)}〜${f(s.ci_high)})`;
-const post = (path, body) => api(path, { method: "POST", body: JSON.stringify(body) });
-
-async function showScenario(projectId, id) {
-  const model = await api(`models/${id}`);
-  document.title = `${model.name} – シナリオ`;
-  const outcome = model.outcome === "revenue" ? "増える売上" : "増える成果";
-  const query = new URLSearchParams(location.search);
-  const state = { start: query.get("start"), end: query.get("end"),
-    m: query.get("m")?.split(",").map(Number) ?? null };
-  let rows = [], after = null, past;
-
-  const pick = (key, label, all) => {
-    const select = el("select", {}, ...all.map(d => el("option", {}, d)));
-    select.value = state[key] ?? all[key === "start" ? 0 : all.length - 1];
-    select.onchange = () => { state[key] = select.value; after = null; $("#advice").replaceChildren(); update(); };
-    return el("label", {}, label + " ", select);
-  };
-  const period = () => ({ start: state.start, end: state.end });
-  const failed = model.summary.warnings.some(w => w.status === "fail");
-  $("main").replaceChildren(
-    el("p", {}, el("a", { href: `/projects/${projectId}` }, "プロジェクトに戻る")),
-    el("h1", {}, `${model.name}のシナリオ`),
-    el("p", { id: "caution" }, failed ? "注意: このモデルには不合格の確認項目があります。以下の見込みは使わず、学習し直してください。" : ""),
-    el("p", { className: "soft" }, "広告費を過去の0〜2倍で動かすと、見込みが変わります。広告を出す地域と時期の割合、単価、頻度は過去のままとした計算です。括弧の中は90%の確率で入る範囲です。"),
-    el("form", {}, pick("start", "開始", model.dates), pick("end", "終了", model.dates)),
-    el("div", { id: "sliders" }, "計算しています…"), el("div", { id: "totals" }),
-    el("h2", {}, "おすすめの配分"), adviceForm(), el("div", { id: "advice", role: "status" }));
-
-  // Only the newest state counts, however fast the sliders move.
-  let busy = false, again = false;
-  async function update() {
-    if (busy) { again = true; return; }
-    busy = true;
-    await attempt(async () => {
-      const result = await post(`models/${id}/scenario`, { period: period(), multipliers: state.m });
-      past = result.past;
-      state.m ??= past.slice(0, -1).map(() => 1);
-      if (!rows.length) build();
-      const q = new URLSearchParams();
-      for (const key of ["start", "end"]) if (state[key]) q.set(key, state[key]);
-      if (state.m.some(m => m !== 1)) q.set("m", state.m.join(","));
-      history.replaceState(null, "", location.pathname + (q.size ? `?${q}` : ""));
-      result.plan.slice(0, -1).forEach((p, i) => rows[i](p, past[i]));
-      totals(result.plan.at(-1));
+  // ---- The CSV box. It stays the same element, so that news do not empty it.
+  const asks = el("div", { style: { display: "contents" }, role: "status" });
+  const file = el("input", { type: "file", id: "csv", accept: ".csv", multiple: true });
+  const box = el("div", { className: "drop" }, file, el("label", { htmlFor: "csv" }, "CSVを選ぶ"),
+    el("span", {}, "ここにドラッグしても置けます。", el("span", { className: "sub" }, "ファイルはこのパソコンの中だけに保存します。")), asks);
+  async function send(files) {
+    for (const f of files) await attempt(async () => {
+      const { name } = await api(`inbox/${encodeURIComponent(f.name)}`, { method: "POST", body: f });
+      asks.append(ask(`${name} を登録して`, "置きました。Claudeに次のように頼んでください。"));
     });
-    busy = false;
-    if (again) { again = false; update(); }
   }
-  function build() {
-    const cells = past.slice(0, -1).map((p, i) => {
-      const slider = el("input", { type: "range", min: 0, max: 2, step: 0.05, value: state.m[i], ariaLabel: `${p.channel}の広告費(過去の何倍か)` });
-      const [times, spend, out, roi] = Array.from({ length: 4 }, () => el("span"));
-      slider.oninput = () => { state.m[i] = Number(slider.value); update(); };
-      rows.push(now => {
-        slider.value = state.m[i];
-        times.textContent = ` ${state.m[i].toFixed(2)}倍`;
-        spend.textContent = amount(now.spend);
-        out.textContent = range(now.incremental_outcome, amount);
-        roi.textContent = range(now.roi, ratio);
-      });
-      return [p.channel, el("span", {}, slider, times), spend, out, roi];
-    });
-    const reset = el("button", { type: "button" }, "過去と同じに戻す");
-    reset.onclick = () => { state.m = state.m.map(() => 1); update(); };
-    $("#sliders").replaceChildren(table(["チャネル", "過去の何倍か", "広告費", outcome, "ROI"], cells, ""), reset);
-  }
-  function totals(now) {
-    const line = (name, p) => [name, amount(p.spend), range(p.incremental_outcome, amount), range(p.roi, ratio)];
-    const lines = [line("過去の実績", past.at(-1)), line("いまの条件", now)];
-    if (after) lines.push(line("おすすめ", after.at(-1)));
-    $("#totals").replaceChildren(el("h2", {}, "合計の比較"), table(["", "広告費", outcome, "ROI"], lines, ""));
-  }
-  function adviceForm() {
-    const number = (label, props) => { const input = el("input", { type: "number", ...props }); return [input, el("label", {}, label, el("br"), input)]; };
-    const [total, totalLabel] = number("総額(空欄は過去と同じ)", { min: 1, step: "any" });
-    const [down, downLabel] = number("減らせる幅(%)", { min: 0, max: 100, value: 30, required: true });
-    const [up, upLabel] = number("増やせる幅(%)", { min: 0, max: 100, value: 30, required: true });
-    const frequency = el("input", { type: "checkbox", checked: true });
-    const go = el("button", {}, "計算する");
-    const form = el("form", {}, totalLabel, downLabel, upLabel,
-      ...(model.has_frequency ? [el("label", {}, frequency, " 頻度も最適にする")] : []), go);
-    form.onsubmit = async e => {
-      e.preventDefault();
-      go.disabled = true;
-      $("#advice").textContent = "計算しています…";
-      const asked = JSON.stringify(period());
-      await attempt(async () => {
-        const result = await post(`models/${id}/optimize`, { period: period(), budget: total.value ? Number(total.value) : null,
-          bounds: [{ max_decrease: down.value / 100, max_increase: up.value / 100 }], use_optimal_frequency: frequency.checked });
-        // The period may have changed in the meantime.
-        if (asked !== JSON.stringify(period())) return;
-        after = result.after;
-        showAdvice(result);
-        await update();
-      });
-      if ($("#advice").textContent === "計算しています…") $("#advice").textContent = "";
-      go.disabled = false;
+  function ask(words, before) {
+    const copy = el("button", { type: "button" }, "コピー");
+    copy.onclick = async () => {
+      try { await navigator.clipboard.writeText(words); copy.textContent = "コピーしました"; }
+      catch { copy.textContent = "コピーできませんでした"; }
     };
-    return form;
+    return el("div", { className: "ask" }, el("span", {}, before), el("q", {}, words), copy);
   }
-  function showAdvice(result) {
-    const channels = result.after.slice(0, -1);
-    const times = channels.map((p, i) => past[i].spend ? p.spend / past[i].spend : 0);
-    const use = el("button", { type: "button" }, "スライダーに反映する");
-    use.onclick = () => { state.m = times.map(t => Math.min(2, Number(t.toFixed(4)))); update(); };
-    const beyond = times.some(t => t > 2), moved = result.frequency.some(f => f != null);
-    $("#advice").replaceChildren(table(["チャネル", "広告費", "過去の何倍か", outcome, "ROI", ...(moved ? ["頻度"] : [])],
-      channels.map((p, i) => [p.channel, amount(p.spend), `${times[i].toFixed(2)}倍`, range(p.incremental_outcome, amount), range(p.roi, ratio),
-        ...(moved ? [result.frequency[i]?.toFixed(1) ?? "–"] : [])]), ""),
-      el("p", { className: "soft" }, "配分は平均の見込みから計算したもので、配分そのものの不確かさは示していません。"
-        + (moved ? "スライダーは過去の頻度のままで計算するため、反映しても見込みは少し変わります。" : "")
-        + (beyond ? "過去の2倍を超えるチャネルは、反映すると2倍に留まります。" : "")), use);
+  file.onchange = async () => { await send([...file.files]); file.value = ""; };
+  // A file dropped beside the box must not replace the page.
+  const over = e => { e.preventDefault(); box.classList.toggle("over", box.contains(e.target)); };
+  const drop = e => { e.preventDefault(); box.classList.remove("over"); if (box.contains(e.target)) send([...e.dataTransfer.files]); };
+  addEventListener("dragover", over); addEventListener("drop", drop);
+
+  // ---- Projects
+  async function showProjects() {
+    const projects = await api("projects");
+    place(["プロジェクト"]);
+    const state = p => p.running != null ? `学習中 ${p.running}%` : p.n_reports ? `レポート ${p.n_reports}件` : p.n_datasets ? "データを登録済み" : "";
+    const rich = projects.some(p => "n_reports" in p);
+    main.replaceChildren(
+      wide("top", el("h1", {}, projects.length ? "プロジェクト" : "まだプロジェクトがありません"),
+        el("p", {}, projects.length ? "分析ごとに、データ、モデル、レポートをまとめています。" : "CSVを置いて、Claudeに登録を頼むと、最初のプロジェクトができます。")),
+      wide("", el("section", {},
+        projects.length ? table(rich ? ["名前", "いまの状態", "作成"] : ["名前", "作成"],
+          projects.map(p => [el("a", { className: "name", href: `/projects/${p.id}` }, p.name), ...(rich ? [state(p)] : []), when(p.created_at)]),
+          rich ? ["46%", "30%"] : ["70%"]) : null, box)));
   }
-  await update();
-}
 
-const planner = location.pathname.match(/^\/projects\/([^/]+)\/models\/([^/]+)\/scenario$/);
-const project = location.pathname.match(/^\/projects\/([^/]+)$/)?.[1];
-async function attempt(work) {
-  try { await work(); $("#problem").textContent = ""; }
-  catch (e) { $("#problem").textContent = e instanceof TypeError ? "管理画面のプログラムにつながりません。Claudeに「管理画面を開いて」と頼んでください。" : e.message; }
-}
-let last;
-async function refresh() {
-  // The page is left alone while nothing has changed, so that focus and selection stay.
-  const news = async () => {
-    const now = await (await fetch("/api/projects" + (project ? `/${project}` : ""))).text();
-    if (now === last) return;
-    await (project ? showProject(project) : showProjects());
-    last = now;
-  };
-  await attempt(news);
-  setTimeout(refresh, 2000);
-}
-if (planner) {
-  $("#drop").hidden = true;
-  attempt(() => showScenario(planner[1], planner[2]));
-  // The program ends when no page asks for anything.
-  setInterval(() => fetch("/api/instance").catch(() => {}), 60000);
-} else refresh();
+  // ---- One project: a row for each run, with the model and the reports that came of it.
+  const FINISHED = { cancelled: "中止しました", interrupted: "中断しました。もう一度学習が必要です。" };
+  let confirming = null, repaint = () => {};
+  function runState(run) {
+    if (run.status === "failed") return [el("b", { className: "red" }, "失敗"), small(run.error ?? "")];
+    if (run.status === "succeeded") return "完了";
+    if (run.status !== "running" && run.status !== "starting") return el("span", { className: "sub" }, FINISHED[run.status]);
+    if (confirming === run.id) {
+      const yes = el("button", { type: "button", data: { key: "yes" } }, "中止する"), no = el("button", { type: "button", data: { key: "no" } }, "続ける");
+      yes.onclick = () => attempt(async () => { yes.disabled = true; await api(`runs/${run.id}/cancel`, { method: "POST" }); confirming = null; await repaint(); });
+      no.onclick = () => { confirming = null; repaint(); };
+      return el("div", { className: "run" }, el("span", {}, "途中の結果は残りません。"), yes, no);
+    }
+    const share = Math.floor(run.total ? run.done / run.total * 100 : 0);
+    const stop = el("button", { type: "button", data: { key: "stop" } }, "中止");
+    stop.onclick = () => { confirming = run.id; repaint("no"); };
+    return el("div", { className: "run" }, el("b", {}, run.status === "starting" ? "準備中" : `学習中 ${share}%`),
+      el("div", { className: "track", role: "progressbar", ariaLabel: "学習の進み具合", ariaValueNow: share, ariaValueMin: 0, ariaValueMax: 100 },
+        el("i", { style: { width: share + "%" } })), stop);
+  }
+  function checks({ summary }) {
+    const failed = summary.warnings.filter(w => w.status === "fail").length, rest = summary.warnings.length - failed;
+    return [failed ? el("b", { className: "red" }, `基準外 ${failed}項目`) : rest ? `要確認 ${rest}項目` : "すべて基準内",
+      small(`R-hatの最大 ${summary.max_rhat?.toFixed(2) ?? "–"}、発散 ${summary.n_divergent}回`)];
+  }
+  async function showProject(id) {
+    const d = await api(`projects/${id}`);
+    repaint = async key => { await showProject(id); if (key) main.querySelector(`[data-key=${key}]`)?.focus(); };
+    const kept = main.contains(document.activeElement) && document.activeElement.dataset.key;
+    place(["プロジェクト", "/"], [d.project.name]);
+    const model = new Map(d.models.map(m => [m.id, m])), data = new Map(d.datasets.map(x => [x.id, x]));
+    const link = path => `/projects/${id}/reports/${encodeURIComponent(path.split(/[\\/]/).pop())}`;
+    const open = (r, name) => el("a", { href: link(r.path), target: "_blank", rel: "noopener" }, name);
+    const slides = r => r?.pptx_path ? el("a", { href: link(r.pptx_path) }, "PowerPoint") : null;
+    const active = d.runs.find(r => r.status === "running" || r.status === "starting");
+    const lead = active ? `「${active.name}」を学習しています。終わったら、Claudeにレポートを頼めます。`
+      : d.runs[0]?.status === "failed" ? `「${d.runs[0].name}」の学習が失敗しました。`
+      : d.reports.length ? `最新のレポートは${when(d.reports[0].created_at)}に作りました。`
+      : d.models.length ? "学習が終わっています。Claudeにレポートを頼んでください。"
+      : d.datasets.length ? "データを登録しました。Claudeに、学習前のデータ確認か学習を頼んでください。" : "CSVを置いて、Claudeに登録を頼んでください。";
+    const runs = d.runs.map(r => {
+      const m = model.get(r.model_id), all = d.reports.filter(x => m && x.model_id === m.id);
+      return [[el("span", { className: "name" }, r.name), small([data.get(r.dataset_id)?.name, when(r.created_at)].filter(Boolean).join("、"))],
+        m ? checks(m) : runState(r),
+        m ? el("div", { className: "links" },
+          all.length ? open(all[0], "レポート") : el("span", { className: "sub" }, "レポートはまだ"), slides(all[0]),
+          el("a", { href: `/projects/${id}/models/${m.id}/scenario` }, "シナリオを試す"),
+          all.length > 1 ? el("small", { style: { flexBasis: "100%" } }, "前のレポート ", ...all.slice(1).flatMap((x, i) => [i ? "、" : "", open(x, when(x.created_at))])) : null) : ""];
+    });
+    main.replaceChildren(
+      wide("top", el("h1", {}, d.project.name), el("p", {}, lead)),
+      wide("", el("section", {}, el("h2", {}, "モデル"),
+          runs.length ? table(["名前", "学習と確認", "開く"], runs, ["36%", "36%"]) : empty("まだありません。Claudeに学習を頼むと、ここに進み具合が出ます。")),
+        el("section", {}, el("h2", {}, "データ"),
+          d.datasets.length ? table(["名前", "期間", "地域", "チャネル", "開く"], d.datasets.map(x => {
+            const eda = d.reports.find(r => r.dataset_id === x.id && !r.model_id), c = x.summary.channels;
+            return [[el("span", { className: "name" }, x.name), small(when(x.created_at))], `${day(x.summary.first_date)}〜${day(x.summary.last_date)}`,
+              String(x.summary.n_geos), c.length > 4 ? el("span", { title: c.join("、") }, `${c.slice(0, 3).join("、")} ほか${c.length - 3}`) : c.join("、"),
+              eda ? el("div", { className: "links" }, open(eda, "データ確認"), slides(eda)) : ""];
+          }), ["22%", "26%", "8%", "30%"]) : empty("まだありません。"), box)));
+    if (kept) main.querySelector(`[data-key=${kept}]`)?.focus();
+  }
 
-async function send(files) {
-  for (const file of files) await attempt(async () => {
-    const { name } = await api(`inbox/${encodeURIComponent(file.name)}`, { method: "POST", body: file });
-    $("#dropped").append(el("p", {}, `「${name}」を置きました。Claudeに「${name} を登録して」と頼んでください。`));
-  });
+  // ---- The scenario planner. All conditions are in the address, so that a bookmark keeps them.
+  async function showScenario(projectId, id) {
+    const model = await api(`models/${id}`);
+    place(["プロジェクト", "/"], [model.project ?? "プロジェクトの中身", `/projects/${projectId}`], [`${model.name}のシナリオ`]);
+    const unit = model.currency ?? "", isMoney = model.outcome === "revenue", noun = isMoney ? "売上" : "成果";
+    const amount = x => {
+      if (x == null) return "–";
+      const a = Math.abs(x), f = (v, n) => v.toLocaleString("ja-JP", { minimumFractionDigits: n, maximumFractionDigits: n });
+      return a >= 1e9 ? f(x / 1e8, 1) + "億" : a >= 1e8 ? f(x / 1e8, 2) + "億" : a >= 1e4 ? f(x / 1e4, 0) + "万" : f(x, 0);
+    };
+    const cash = x => amount(x) + (x == null ? "" : unit), gain = x => amount(x) + (isMoney && x != null ? unit : "");
+    const ratio = x => x == null ? "–" : x.toFixed(2);
+    const span = (s, f) => `${f(s.ci_low)}〜${f(s.ci_high)}`;
+    const query = new URLSearchParams(env.sample ? "" : location.search);
+    const state = { start: query.get("start"), end: query.get("end"), m: query.get("m")?.split(",").map(Number) ?? null };
+    const period = () => ({ start: state.start, end: state.end });
+    const failed = model.summary.warnings.some(w => w.status === "fail");
+    let past, plan, after = null, times = null, cells = [];
+
+    const title = el("h1", {}, "計算しています…"), lead = el("p", {}, "期間を変えたときと最初だけ、数秒かかります。");
+    const pick = (key, label) => {
+      const s = el("select", { ariaLabel: label }, ...model.dates.map(d => el("option", { value: d }, day(d))));
+      s.value = state[key] ?? model.dates.at(key === "start" ? 0 : -1);
+      s.onchange = () => { state[key] = s.value; after = times = null; top = 0; topSum = 0; advice.replaceChildren(); update(); };
+      return s;
+    };
+    const reset = el("button", { type: "button", disabled: true }, "過去と同じに戻す");
+    reset.onclick = () => { state.m = state.m.map(() => 1); update(); };
+    const plot = el("div"), sums = el("div"), advice = el("div", { className: "advice", role: "status" });
+    const body = wide("", el("div", { className: "tools" }, el("span", { className: "sub" }, "期間"), pick("start", "開始"), "〜", pick("end", "終了"), reset), plot, sums,
+      el("p", { className: "note", style: { marginTop: "8px" } }, `縦線は平均、帯は90%の確率で入る範囲、破線は過去の平均。広告を出す地域と時期の割合、単価、頻度は過去のままとして計算。`),
+      el("section", { style: { marginTop: "14px", paddingBottom: "16px" } }, el("h2", {}, "おすすめの配分"), adviceForm(), advice));
+    main.replaceChildren(el("div", { className: "head" }, wide("top", el("div", { ariaLive: "polite" }, title, lead,
+      failed ? el("p", { className: "red" }, "このモデルには基準外の確認項目があります。この見込みは使わず、学習し直してください。") : null))), body);
+
+    // Both scales only grow, so that a moving slider does not move the axis.
+    let top = 0, topSum = 0;
+    const nice = x => { const p = 10 ** Math.floor(Math.log10(x)); return [1, 1.5, 2, 3, 4, 5, 6, 8, 10].find(k => k * p >= x) * p; };
+    const at = (x, max) => Math.min(100, Math.max(0, x / max * 100)) + "%";
+    const axis = max => el("span", { className: "axis" }, ...[0, .5, 1].map(k => el("span", { style: { left: k * 100 + "%" } }, k ? gain(max * k).replace(/\.(\d*?)0+(?=億)/, (_, d) => d ? "." + d : "") : "0")));
+    const fig = (s, max, before) => el("span", { className: "fig", ariaHidden: "true" },
+      el("b", { style: { left: at(s.ci_low, max), width: `calc(${at(s.ci_high, max)} - ${at(s.ci_low, max)})` } }),
+      before == null ? null : el("u", { style: { left: at(before, max) } }), el("i", { style: { left: at(s.mean, max) } }));
+    const cols = () => el("colgroup", {}, ...["15%", "23%", "11%", "24%", "15%", "12%"].map(w => el("col", { style: { width: w } })));
+    const headRow = (first, second, a) => el("thead", {}, el("tr", {}, ...[first, second].map(h => el("th", { scope: "col" }, h)),
+      el("th", { scope: "col", className: "num" }, "広告費"), el("th", { scope: "col", style: { paddingLeft: "16px" } }, a),
+      el("th", { scope: "col", className: "num" }, `広告が生む${noun}`), el("th", { scope: "col", className: "num" }, isMoney && unit === "円" ? "1円あたり" : "ROI")));
+    const figures = p => [
+      el("td", { className: "num" }, el("strong", {}, gain(p.incremental_outcome.mean)), small(span(p.incremental_outcome, amount))),
+      el("td", { className: "num" }, ratio(p.roi.mean), small(span(p.roi, ratio)))];
+    function build() {
+      const head = headRow("チャネル", el("span", { className: "axis" }, ...["0", "過去と同じ", "2倍"].map((t, i) => el("span", { style: { left: i * 50 + "%", transform: i === 2 ? "translateX(-100%)" : "" } }, t))), axis(1));
+      cells = past.slice(0, -1).map((p, i) => {
+        const slider = el("input", { type: "range", min: 0, max: 2, step: .05, value: state.m[i], ariaLabel: `${p.channel}の広告費（過去の何倍か）` });
+        slider.oninput = () => { state.m[i] = Number(slider.value); draw(true); update(); };
+        const tip = el("span", { className: "tip", hidden: true });
+        return { slider, tip, row: el("tr", {}, el("td", { className: "name" }, p.channel), el("td", {}, el("span", { className: "slide" }, slider, tip))) };
+      });
+      plot.replaceChildren(el("div", { className: "scroll" }, el("table", { className: "plan" }, cols(), head, el("tbody", {}, ...cells.map(c => c.row)))));
+    }
+    function draw(waiting) {
+      const high = Math.max(...[...past.slice(0, -1), ...plan.slice(0, -1)].map(p => p.incremental_outcome.ci_high));
+      if (high > top) top = nice(high * (top ? 1.1 : 1.25));
+      plot.querySelector("thead th:nth-child(4)").replaceChildren(axis(top));
+      plot.classList.toggle("stale", !!waiting);
+      cells.forEach(({ slider, tip, row }, i) => {
+        const p = plan[i], m = state.m[i];
+        if (Number(slider.value) !== m) slider.value = m;
+        slider.ariaValueText = `${m.toFixed(2)}倍`;
+        tip.hidden = !times;
+        if (times) { tip.style.left = `calc(${Math.min(2, times[i]) / 2} * (100% - 10px) + 5px)`; tip.title = `おすすめ ${times[i].toFixed(2)}倍`; }
+        row.replaceChildren(...[...row.children].slice(0, 2),
+          el("td", { className: "num" }, cash(past[i].spend * m), small(`過去の${m.toFixed(2)}倍`)),
+          el("td", { style: { paddingLeft: "16px" } }, fig(p.incremental_outcome, top, past[i].incremental_outcome.mean)), ...figures(p));
+      });
+    }
+    function totals() {
+      const b = past.at(-1), n = plan.at(-1), r = after?.at(-1);
+      const lines = [["過去の実績", b], ["いまの条件", n, "now"], ...(r ? [["おすすめ", r]] : [])];
+      const high = Math.max(...lines.map(l => l[1].incremental_outcome.ci_high));
+      if (high > topSum) topSum = nice(high * 1.05);
+      sums.replaceChildren(el("div", { className: "scroll", style: { marginTop: "16px" } }, el("table", { className: "plan sum" }, cols(), headRow("合計", "", axis(topSum)),
+        el("tbody", {}, ...lines.map(([name, p, cls]) => el("tr", { className: cls ?? "" }, el("td", { className: "name", colSpan: 2 }, name),
+          el("td", { className: "num" }, cash(p.spend)), el("td", { style: { paddingLeft: "16px" } }, fig(p.incremental_outcome, topSum, p === b ? null : b.incremental_outcome.mean)), ...figures(p)))))));
+      // The conclusion, in one sentence.
+      const more = n.incremental_outcome.mean - b.incremental_outcome.mean, paid = n.spend - b.spend;
+      const same = state.m.every(m => m === 1), about = x => Math.abs(x) < b.incremental_outcome.mean * .001;
+      reset.disabled = same;
+      title.textContent = same ? `過去の配分では、広告が${noun}を${gain(b.incremental_outcome.mean)}生んだ`
+        : about(more) ? `${noun}は、過去とほとんど変わらない見込み` : `${noun}は、過去より${gain(Math.abs(more))}${more > 0 ? "増える" : "減る"}見込み`;
+      lead.textContent = same ? "つまみを動かすと、見込みが変わります。"
+        : Math.abs(paid) < b.spend * .001 ? `広告費は${cash(b.spend)}のまま。`
+        : `広告費は${cash(Math.abs(paid))}${paid > 0 ? "増えて" : "減って"}${cash(n.spend)}。` + (!isMoney ? "" : paid > 0 && more < paid ? "増やす広告費のほうが、増える売上より大きい。" : more < 0 && more > paid ? "減らせる広告費のほうが、減る売上より大きい。" : "");
+      lead.append(same ? "" : "平均どうしを比べた差です。");
+    }
+    // Only the newest state counts, however fast the sliders move.
+    let busy = false, again = false;
+    async function update() {
+      if (busy) { again = true; return; }
+      busy = true;
+      await attempt(async () => {
+        const result = await post(`models/${id}/scenario`, { period: period(), multipliers: state.m });
+        past = result.past; plan = result.plan;
+        state.m ??= past.slice(0, -1).map(() => 1);
+        if (!cells.length) build();
+        if (!env.sample) {
+          const q = new URLSearchParams();
+          for (const key of ["start", "end"]) if (state[key]) q.set(key, state[key]);
+          if (state.m.some(m => m !== 1)) q.set("m", state.m.join(","));
+          history.replaceState(null, "", location.pathname + (q.size ? `?${q}` : ""));
+        }
+        draw(again); totals();
+      });
+      busy = false;
+      if (again) { again = false; update(); }
+    }
+    function adviceForm() {
+      const number = (label, after, width, props) => { const input = el("input", { type: "number", style: { width }, ...props }); return [input, el("label", {}, label, el("span", {}, input, after))]; };
+      const [total, a] = number("広告費の総額", unit, "160px", { min: 1, step: "any", placeholder: "過去と同じ" });
+      const [down, b] = number("減らせる幅", "%", "80px", { min: 0, max: 100, value: 30, required: true });
+      const [up, c] = number("増やせる幅", "%", "80px", { min: 0, max: 100, value: 30, required: true });
+      const frequency = el("input", { type: "checkbox", checked: true });
+      const go = el("button", { className: "main" }, "おすすめを計算する");
+      const form = el("form", { className: "form" }, a, b, c, model.has_frequency ? el("label", { className: "check" }, frequency, "頻度も最適にする") : null, go);
+      form.onsubmit = async e => {
+        e.preventDefault();
+        go.disabled = true; go.textContent = "計算しています…";
+        const asked = JSON.stringify(period());
+        await attempt(async () => {
+          const result = await post(`models/${id}/optimize`, { period: period(), budget: total.value ? Number(total.value) : null,
+            bounds: [{ max_decrease: down.value / 100, max_increase: up.value / 100 }], use_optimal_frequency: frequency.checked });
+          // The period may have changed in the meantime.
+          if (asked !== JSON.stringify(period())) return;
+          after = result.after;
+          showAdvice(result);
+          draw(); totals();
+        });
+        go.disabled = false; go.textContent = "おすすめを計算する";
+      };
+      return form;
+    }
+    function showAdvice(result) {
+      times = result.after.slice(0, -1).map((p, i) => past[i].spend ? p.spend / past[i].spend : 0);
+      const b = result.before.at(-1), n = result.after.at(-1), more = n.incremental_outcome.mean - b.incremental_outcome.mean;
+      const beyond = times.some(t => t > 2), often = result.frequency.some(f => f != null);
+      const use = el("button", { type: "button" }, "つまみをおすすめに合わせる");
+      use.onclick = () => { state.m = times.map(t => Math.min(2, Number(t.toFixed(4)))); update(); };
+      const list = result.after.slice(0, -1).map((p, i) => `${p.channel} ${cash(p.spend)}（${times[i].toFixed(2)}倍${often && result.frequency[i] ? `、頻度${result.frequency[i].toFixed(1)}` : ""}）`).join("、");
+      advice.replaceChildren(el("div", {}, el("b", {}, `この配分なら、${noun}が過去より${gain(Math.abs(more))}${more >= 0 ? "増える" : "減る"}見込み`),
+        el("p", {}, list), el("p", { className: "note" }, "つまみの下の三角が、おすすめの位置です。配分は平均の見込みから計算したもので、配分そのものの不確かさは示していません。"
+          + (often ? "つまみは過去の頻度のままで計算するため、合わせても見込みは少し変わります。" : "") + (beyond ? "過去の2倍を超えるチャネルは、合わせると2倍に留まります。" : ""))), use);
+    }
+    await update();
+  }
+
+  // ---- Start
+  const planner = env.path.match(/^\/projects\/([^/]+)\/models\/([^/]+)\/scenario$/);
+  const project = env.path.match(/^\/projects\/([^/]+)$/)?.[1];
+  place(["プロジェクト"]);
+  let last;
+  async function refresh() {
+    // The page is left alone while nothing has changed, so that focus and selection stay.
+    await attempt(async () => {
+      const now = await (await env.fetch("/api/projects" + (project ? `/${project}` : ""))).text();
+      if (now === last || !alive) return;
+      await (project ? showProject(project) : showProjects());
+      last = now;
+    });
+    if (alive) timers.push(setTimeout(refresh, 2000));
+  }
+  if (planner) {
+    attempt(() => showScenario(planner[1], planner[2])).then(ok => {
+      if (!ok && !main.children.length) main.append(wide("top", el("h1", {}, "シナリオを開けませんでした"),
+        el("p", {}, el("a", { href: `/projects/${planner[1]}` }, "プロジェクトに戻る"))));
+    });
+    // The program ends when no page asks for anything.
+    timers.push(setInterval(() => env.fetch("/api/instance").catch(() => {}), 60000));
+  } else refresh();
+  return () => { alive = false; timers.forEach(t => { clearTimeout(t); clearInterval(t); }); removeEventListener("dragover", over); removeEventListener("drop", drop); system.removeEventListener("change", paint); return chosen; };
 }
-$("input").onchange = async e => { await send([...e.target.files]); e.target.value = ""; };
-const drop = $("#drop");
-// A file dropped beside the box must not replace the page.
-addEventListener("dragover", e => { e.preventDefault(); drop.classList.toggle("over", drop.contains(e.target)); });
-addEventListener("drop", e => { e.preventDefault(); drop.classList.remove("over"); if (drop.contains(e.target)) send([...e.dataTransfer.files]); });
+dashboard({ root: document.getElementById("app"), path: location.pathname, fetch: (...a) => fetch(...a) });
 </script>
 </html>

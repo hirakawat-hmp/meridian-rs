@@ -1,372 +1,161 @@
-<!doctype html>
 <html lang="ja">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>MMMレポート</title>
-<!--
-Meridian MCP の標準レポートです。直して使うときは、このファイルを写して create_report の template_path に渡します。
-MCPサーバーは下の meridian-data の中身を、集計結果のJSONに置き換えます。数値はすべてこのJSONから表示し、
-本文に書き写さないでください。外部のファイルの読み込みと通信は、CSPで止められます。
--->
+<meta name="viewport" content="width=device-width">
+<title>レポート</title>
+<!-- To change the look, edit a copy of this file and pass it as template_path. The data has
+     the numbers behind `pages` as well, for a page of your own. -->
 <style>
-:root {
-  color-scheme: light;
-  --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink-2: #666666;
-  --grid: #e7e7e7; --axis: #c2c2c2; --neutral: #a9a9a9;
-  --s1: #257de0; --s2: #f47230; --good: #0aac23; --warning: #fbb315; --critical: #dc3c3d;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-    --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c;
-    --grid: #303030; --axis: #474747; --neutral: #6f6f6f; --s1: #338ced; --s2: #e76624;
+  .light { color-scheme: light; --paper: #ffffff; --ink: #1a1a1a; --sub: #5c5c5c; --mid: #8f8f8f; --pale: #dcdcdc; --red: #c8321e;
+    --rose: #dd7566; --pink: #efb9b0; --panel: #f3f3f3; --face: #ececec; --band: #cfcfcf; }
+  .dark { color-scheme: dark; --paper: #161616; --ink: #f0f0f0; --sub: #b4b4b4; --mid: #8c8c8c; --pale: #3d3d3d; --red: #ff6f55;
+    --rose: #a8402f; --pink: #7a3325; --panel: #222222; --face: #2b2b2b; --band: #4f4f4f; }
+  body { margin: 0; height: 100vh; overflow: auto; position: relative; background: var(--paper); color: var(--ink);
+    font-family: 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Yu Gothic Medium', 'Yu Gothic', 'YuGothic', Meiryo, 'Noto Sans JP', sans-serif;
+    font-variant-numeric: tabular-nums; }
+  #stage { position: absolute; left: 0; height: 765px; transform-origin: 0 0; }
+  button { appearance: none; border: 0; border-radius: 0; margin: 0; background: transparent; color: var(--ink); font: inherit;
+    font-size: 13px; height: 44px; padding: 0 12px; white-space: nowrap; cursor: pointer; }
+  button:hover { text-decoration: underline; }
+  button:focus-visible { outline: 3px solid var(--red); outline-offset: -3px; }
+  button:disabled { color: var(--mid); cursor: default; }
+  nav { box-sizing: border-box; height: 45px; padding: 0 max(36px, calc(50% - 604px)); display: flex; align-items: center;
+    border-bottom: 1px solid var(--ink); }
+  nav button[aria-current] { background: var(--ink); color: var(--paper); font-weight: 700; }
+  #theme { margin-left: auto; color: var(--sub); }
+  #count { font-size: 13px; color: var(--sub); white-space: nowrap; }
+  nav .turn { width: 40px; padding: 0; font-size: 20px; }
+  .page { position: relative; width: 1280px; height: 720px; margin: 0 auto; overflow: hidden; }
+  .page[hidden] { display: none; }
+  .page > * { position: absolute; margin: 0; }
+  .page p, .page h1 { word-break: auto-phrase; overflow-wrap: anywhere; }
+  svg { left: 0; top: 0; }
+  table { table-layout: fixed; border-collapse: collapse; }
+  th, td { padding: 0 14px 0 0; text-align: left; vertical-align: middle; line-height: 1.4; font-weight: 400; overflow-wrap: anywhere;
+    border-bottom: 1px solid var(--pale); }
+  th:last-child, td:last-child { padding-right: 0; }
+  thead th { height: 32px; font-size: 13px; color: var(--sub); }
+  thead th, tr:last-child > *, tr.above-total > * { border-bottom-color: var(--ink); }
+  tbody th, tr.total > * { font-weight: 700; }
+  .right { text-align: right; }
+  .views { right: 48px; top: 31px; display: flex; gap: 20px; }
+  .views button { padding: 0 2px; font-size: 15px; color: var(--sub); border-bottom: 3px solid transparent; }
+  .views button[aria-pressed=true] { color: var(--ink); font-weight: 700; border-color: var(--ink); }
+  footer { left: 48px; right: 48px; top: 692px; display: flex; gap: 24px; font-size: 13px; line-height: 1.4; color: var(--sub); }
+  footer b { color: var(--red); }
+  footer span:last-child { margin-left: auto; }
+  @page { size: 1280px 720px; margin: 0; }
+  @media print {
+    * { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+    body { height: auto; overflow: visible; }
+    nav, .views { display: none !important; }
+    #stage { position: static; transform: none !important; width: 1280px !important; height: auto; }
+    .page, .page[hidden] { display: block; break-after: page; }
+    .page:last-child { break-after: auto; }
   }
-}
-* { box-sizing: border-box; }
-body { margin: 0; background: var(--page); color: var(--ink);
-  font: 15px/1.7 system-ui, -apple-system, "Hiragino Sans", "Yu Gothic UI", "Segoe UI", sans-serif; }
-main { max-width: 960px; margin: 0 auto; padding: 40px 20px 80px; }
-h1 { font-size: 26px; line-height: 1.35; margin: 0 0 4px; }
-h2 { font-size: 19px; margin: 0 0 4px; }
-h3 { font-size: 14px; margin: 0; }
-p { margin: 0 0 12px; }
-.muted { color: var(--ink-2); font-size: 13px; }
-section { background: var(--surface); border-radius: 10px; padding: 24px; margin-top: 20px; }
-.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 20px; margin: 16px 0; }
-.tile b { display: block; font-size: 28px; line-height: 1.3; font-weight: 600; }
-.multiples { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 24px; margin-top: 12px; }
-.scroll { overflow-x: auto; }
-table { border-collapse: collapse; width: 100%; font-size: 13px; margin-top: 12px; }
-th, td { padding: 6px 10px; border-bottom: 1px solid var(--grid); text-align: left; vertical-align: top; }
-th { color: var(--ink-2); font-weight: 500; white-space: nowrap; }
-td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-summary { cursor: pointer; color: var(--ink-2); font-size: 13px; margin-top: 12px; }
-pre { font-size: 12px; white-space: pre-wrap; word-break: break-word; background: var(--page); padding: 12px; border-radius: 6px; }
-svg { display: block; width: 100%; height: auto; overflow: visible; }
-svg text { fill: var(--ink-2); font-size: 12px; }
-svg text.name, svg text.value { fill: var(--ink); }
-.legend { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 13px; color: var(--ink-2); margin: 8px 0; }
-.key { display: inline-block; width: 14px; height: 10px; border-radius: 2px; margin-right: 6px; }
-.key.line { height: 2px; border-radius: 0; vertical-align: middle; }
-.status { white-space: nowrap; }
-.status i { font-style: normal; display: inline-block; width: 18px; height: 18px; line-height: 18px; border-radius: 50%;
-  text-align: center; font-size: 12px; font-weight: 700; margin-right: 6px; color: #fff; }
-.pass i { background: var(--good); } .review i { background: var(--warning); color: #0b0b0b; } .fail i { background: var(--critical); }
-#tip { position: fixed; pointer-events: none; background: var(--surface); color: var(--ink); border-radius: 6px; padding: 8px 12px;
-  box-shadow: 0 2px 12px rgba(0,0,0,.25); font-size: 13px; line-height: 1.5; z-index: 9; max-width: 300px; }
-#tip span { color: var(--ink-2); }
-[data-tip]:focus { outline: 2px solid var(--axis); outline-offset: 1px; }
-@media print { body { background: #fff; } section { break-inside: avoid; padding: 12px 0; } }
 </style>
-</head>
-<body>
-<main id="report"></main>
-<div id="tip" hidden></div>
+<body class="light">
+<div id="stage">
+  <nav aria-label="ページ"><button type="button" id="theme"></button><span id="count"></span><button type="button" class="turn"
+    aria-label="前のページ">‹</button><button type="button" class="turn" aria-label="次のページ">›</button></nav>
+</div>
 <script type="application/json" id="meridian-data">{{MERIDIAN_DATA}}</script>
 <script>
 "use strict";
 const data = JSON.parse(document.getElementById("meridian-data").textContent);
-const report = document.getElementById("report");
-const tip = document.getElementById("tip");
-const TOTAL = "All Paid Channels";
-const isRevenue = data.outcome === "revenue";
-const outcome = isRevenue ? "売上" : "KPI";
-
-// ---- 書式 ----
-const compact = new Intl.NumberFormat("ja-JP", { notation: "compact", maximumSignificantDigits: 3 });
-const full = new Intl.NumberFormat("ja-JP", { maximumFractionDigits: 0 });
-const none = x => x === null || x === undefined;
-const amount = x => none(x) ? "–" : compact.format(x);
-const exact = x => none(x) ? "–" : full.format(x);
-const ratio = x => none(x) ? "–" : x.toFixed(2);
-const percent = x => none(x) ? "–" : x.toFixed(1) + "%";
-const range = (s, f) => none(s) ? "–" : `${f(s.mean)}(${f(s.ci_low)}〜${f(s.ci_high)})`;
-const label = name => name === TOTAL ? "有料チャネルの合計" : name;
-
-// ---- 部品。名前はCSVから来るので、必ず文字として入れる ----
-function el(tag, attrs, ...children) {
-  const svg = ["svg", "g", "rect", "line", "path", "circle", "text"].includes(tag);
-  const node = svg ? document.createElementNS("http://www.w3.org/2000/svg", tag) : document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs || {})) node.setAttribute(k, v);
-  node.append(...children.flat().filter(c => c !== null && c !== undefined));
-  return node;
+const pages = data.pages, stage = document.getElementById("stage"), theme = document.getElementById("theme");
+document.title = data.title;
+// Names come from the user's files, so they only ever become text.
+function el(tag, props = {}, ...children) {
+  const { style, ...rest } = props;
+  const e = Object.assign(document.createElement(tag), rest);
+  Object.assign(e.style, style);
+  e.append(...children);
+  return e;
 }
-let chapter = 0;
-function section(title, note, ...children) {
-  report.append(el("section", {}, el("h2", {}, `${++chapter}. ${title}`), note ? el("p", { class: "muted" }, note) : null, ...children));
+function svg(tag, props) {
+  const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(props)) e.setAttribute(k, v);
+  return e;
 }
-function table(head, rows) {
-  const cell = (tag, value, i) => el(tag, i && head[i][0] === ">" ? { class: "n" } : {}, value);
-  return el("div", { class: "scroll" }, el("table", {},
-    el("thead", {}, el("tr", {}, head.map((h, i) => cell("th", h.replace(/^>/, ""), i)))),
-    el("tbody", {}, rows.map(r => el("tr", {}, r.map((v, i) => cell("td", v, i)))))));
-}
-const more = (title, ...children) => el("details", {}, el("summary", {}, title), ...children);
-const tile = (name, value, note) => el("div", { class: "tile" }, el("span", { class: "muted" }, name), el("b", {}, value), el("span", { class: "muted" }, note || ""));
-const legend = (...items) => el("div", { class: "legend" }, items.map(([name, color, line]) =>
-  el("span", {}, el("span", { class: line ? "key line" : "key", style: `background:${color}` }), name)));
-const STATUS = { pass: ["✓", "問題なし"], review: ["!", "要確認"], fail: ["×", "不合格"] };
-const status = s => el("span", { class: `status ${s}` }, el("i", {}, STATUS[s][0]), STATUS[s][1]);
-
-function showTip(event, title, rows) {
-  tip.replaceChildren(el("div", {}, el("span", {}, title)), ...rows.map(([name, value]) => el("div", {}, el("strong", {}, value), " ", el("span", {}, name))));
-  tip.hidden = false;
-  const at = event.clientX === undefined ? event.target.getBoundingClientRect() : { x: event.clientX, y: event.clientY };
-  tip.style.left = Math.max(8, Math.min(at.x + 14, innerWidth - tip.offsetWidth - 8)) + "px";
-  tip.style.top = Math.max(8, Math.min(at.y + 14, innerHeight - tip.offsetHeight - 8)) + "px";
-}
-function withTip(node, title, rows) {
-  node.setAttribute("tabindex", "0");
-  node.setAttribute("data-tip", "");
-  node.setAttribute("aria-label", `${title} ${rows.map(r => r.join(" ")).join("、")}`);
-  for (const e of ["pointermove", "focus"]) node.addEventListener(e, event => showTip(event, title, rows));
-  for (const e of ["pointerleave", "blur"]) node.addEventListener(e, () => { tip.hidden = true; });
-  return node;
-}
-
-// ---- グラフ ----
-function ticks(low, high, n) {
-  const rough = (high - low || 1) / n, power = 10 ** Math.floor(Math.log10(rough));
-  const step = [1, 2, 5, 10].map(m => m * power).find(s => s >= rough);
-  const out = [];
-  for (let i = Math.ceil(low / step - 1e-9); i * step <= high + step * 1e-9; i++) out.push(+(i * step).toPrecision(12));
-  return out;
-}
-const width = text => [...text].reduce((w, c) => w + (c.charCodeAt(0) > 255 ? 12.5 : 7), 0);
-const shorten = (text, max) => { let t = text; while (width(t) > max) t = t.slice(0, -2) + "…"; return t; };
-// 横棒の、始まりは直角、終わりは角丸の形
-function bar(x0, x1, y, h) {
-  const r = Math.min(4, Math.abs(x1 - x0)), s = Math.sign(x1 - x0) || 1;
-  return `M${x0},${y}H${x1 - s * r}q${s * r},0 ${s * r},${Math.min(4, h / 2)}V${y + h - Math.min(4, h / 2)}q0,${Math.min(4, h / 2)} ${-s * r},${Math.min(4, h / 2)}H${x0}Z`;
-}
-/* rows: [{ name, tip, marks: [{ value, low, high, color, from, dot }], text }] */
-function rowsChart(rows, format, { reference, height = 16, lanes = 1 } = {}) {
-  const W = 880, left = Math.min(220, Math.max(...rows.map(r => width(r.name))) + 16), right = 90;
-  const all = rows.flatMap(r => r.marks.flatMap(m => [(m.from || 0) + m.value, m.low, m.high])).filter(v => !none(v));
-  const low = Math.min(0, ...all), high = Math.max(0, reference ? reference[0] : 0, ...all) || 1;
-  const x = v => left + (v - low) / (high - low) * (W - left - right);
-  const pitch = lanes * (height + 2) + 14, H = rows.length * pitch;
-  const svg = el("svg", { viewBox: `0 0 ${W} ${H + 24}`, role: "group" });
-  for (const t of ticks(low, high, 6)) svg.append(
-    el("line", { x1: x(t), x2: x(t), y1: 0, y2: H, stroke: t === 0 ? "var(--axis)" : "var(--grid)" }),
-    el("text", { x: x(t), y: H + 18, "text-anchor": "middle" }, format(t)));
-  rows.forEach((row, i) => {
-    const y = i * pitch + 7, group = el("g", {});
-    group.append(el("rect", { x: 0, y: i * pitch, width: W, height: pitch, fill: "transparent" }),
-      el("text", { x: left - 12, y: y + (pitch - 14) / 2 + 4, "text-anchor": "end", class: "name" }, shorten(row.name, left - 14)));
-    let end = 0;
-    row.marks.forEach((m, k) => {
-      const top = y + (lanes > 1 ? k * (height + 2) : 0), middle = top + height / 2;
-      if (m.dot) {
-        group.append(el("line", { x1: x(m.low), x2: x(m.high), y1: middle, y2: middle, stroke: m.color, "stroke-width": 2, "stroke-linecap": "round" }),
-          el("circle", { cx: x(m.value), cy: middle, r: 5, fill: m.color, stroke: "var(--surface)", "stroke-width": 2 }));
-        end = Math.max(end, x(m.high));
-      } else {
-        const start = m.from || 0;
-        const gap = m.from ? 2 : 0;
-        if (Math.abs(x(start + m.value) - x(start)) > gap) group.append(el("path", { d: bar(x(start) + gap, x(start + m.value), top, height), fill: m.color }));
-        end = Math.max(end, x(start + m.value), x(0));
-      }
-    });
-    group.append(el("text", { x: end + 8, y: y + (pitch - 14) / 2 + 4, class: "value" }, row.text));
-    svg.append(withTip(group, row.name, row.tip));
-  });
-  if (reference) svg.append(el("line", { x1: x(reference[0]), x2: x(reference[0]), y1: 0, y2: H, stroke: "var(--ink-2)", "stroke-width": 1.5, "stroke-dasharray": "6 4" }));
-  return svg;
-}
-/* 折れ線。series: [{ name, color, y: [], low, high }]、xs は数値、xText は横軸の書き方 */
-function lineChart({ xs, xText, xTicks, series, format, marker, W = 880, H = 260, zero = true }) {
-  const left = 58, right = 14, top = 10;
-  const all = series.flatMap(s => [...s.y, ...(s.low || []), ...(s.high || [])]);
-  const low = zero ? Math.min(0, ...all) : Math.min(...all), high = Math.max(...all) || 1;
-  const pad = zero ? 0 : (high - low) * 0.05;
-  const x = v => left + (v - xs[0]) / (xs[xs.length - 1] - xs[0] || 1) * (W - left - right);
-  const y = v => top + (high - v) / (high - low + pad || 1) * (H - top);
-  const svg = el("svg", { viewBox: `0 0 ${W} ${H + 26}`, tabindex: "0", "data-tip": "", "aria-label": series.map(s => s.name).join("と") });
-  for (const t of ticks(low - pad, high, 4)) svg.append(
-    el("line", { x1: left, x2: W - right, y1: y(t), y2: y(t), stroke: "var(--grid)" }),
-    el("text", { x: left - 8, y: y(t) + 4, "text-anchor": "end" }, format(t)));
-  for (const t of xTicks) svg.append(el("text", { x: x(t), y: H + 20, "text-anchor": x(t) > W - right - 20 ? "end" : "middle" }, xText(t)));
-  const path = ys => ys.map((v, i) => `${i ? "L" : "M"}${x(xs[i]).toFixed(1)},${y(v).toFixed(1)}`).join("");
-  for (const s of series) {
-    if (s.low) svg.append(el("path", { d: path(s.high) + s.low.map((v, i) => [x(xs[i]), y(v)]).reverse().map(p => `L${p[0].toFixed(1)},${p[1].toFixed(1)}`).join("") + "Z", fill: s.color, opacity: 0.12 }));
-  }
-  for (const s of series) svg.append(el("path", { d: path(s.y), fill: "none", stroke: s.color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
-  for (const m of marker || []) svg.append(
-    el("circle", { cx: x(m.x), cy: y(m.y), r: 5, fill: m.color, stroke: "var(--surface)", "stroke-width": 2 }));
-  const hair = el("line", { y1: top, y2: H, stroke: "var(--ink-2)", visibility: "hidden" });
-  svg.append(hair);
-  let at = xs.length - 1;
-  const show = (event, i) => {
-    at = i;
-    hair.setAttribute("x1", x(xs[i])); hair.setAttribute("x2", x(xs[i])); hair.setAttribute("visibility", "visible");
-    showTip(event, xText(xs[i], true), series.map(s => [s.name, format(s.y[i]) + (s.low ? `(${format(s.low[i])}〜${format(s.high[i])})` : "")]));
-  };
-  const hide = () => { tip.hidden = true; hair.setAttribute("visibility", "hidden"); };
-  svg.addEventListener("pointermove", e => {
-    const box = svg.getBoundingClientRect(), px = (e.clientX - box.left) / box.width * W;
-    show(e, xs.reduce((best, v, i) => Math.abs(x(v) - px) < Math.abs(x(xs[best]) - px) ? i : best, 0));
-  });
-  svg.addEventListener("focus", e => show(e, at));
-  svg.addEventListener("keydown", e => {
-    const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
-    if (step) { e.preventDefault(); show(e, Math.max(0, Math.min(xs.length - 1, at + step))); }
-  });
-  for (const e of ["pointerleave", "blur"]) svg.addEventListener(e, hide);
-  return svg;
-}
-
-// ---- 1. 要約 ----
-const paid = data.channels.paid.filter(p => p.channel !== TOTAL);
-const total = data.channels.paid.find(p => p.channel === TOTAL);
-const organic = data.channels.organic;
-const dates = data.time_series.dates;
-const summary = data.dataset.summary;
-const failing = data.health.models.flatMap(m => m.health.checks.map(c => ({ model: m.model, ...c }))).filter(c => c.status !== "pass");
-const notConverged = failing.some(c => c.check === "convergence");
-const CHECKS = {
-  convergence: ["収束", "R-hatの最大値。1.2以上なら学習し直す", ratio],
-  baseline: ["ベースライン", "ベースラインが負になる確率。高いと、広告の効果を大きく見積もりすぎている", x => percent(100 * x)],
-  posterior_predictive: ["成果の合計の予測", "実績が予測から外れていないかを見るp値。0.05未満は不合格", ratio],
-  goodness_of_fit: ["当てはまり", "日付ごとの実績と予測のR²", ratio],
-  prior_posterior_shift: ["データからの学習", "ROIが事前の想定から動いていないチャネルの割合", x => percent(100 * x)],
-  roi_consistency: ["事前の想定との整合", "ROIが事前の想定の端に外れていないか"],
-  implausible_roi: ["ROIの現実味", "費用の割合に対して、ROIが高すぎたり低すぎたりしないか"],
-  high_variance: ["ROIの不確かさ", "費用の大きいチャネルで、ROIの幅が広すぎないか"],
-  potential_bias: ["交絡の可能性", "広告量と統制変数の相関が低すぎないか。低いと、需要を表す変数が足りない可能性がある"],
+const color = name => `var(--${name})`, px = x => `${x}px`;
+const path = points => "M" + points.map(p => p.join(" ")).join(" L");
+const draw = {
+  shape: i => [svg("path", { d: path(i.points) + " Z", style: `fill: ${color(i.color)}`, "fill-opacity": i.opacity })],
+  line(i) {
+    let points = i.points, out = [];
+    if (i.arrow) {
+      const [[x1, y1], [x2, y2]] = points, to = Math.sign(x2 - x1);
+      out.push(svg("path", { d: path([[x2, y2], [x2 - to * 18, y2 - 12], [x2 - to * 18, y2 + 12]]) + " Z", style: `fill: ${color(i.color)}` }));
+      points = [[x1, y1], [x2 - to * 16, y2]];
+    }
+    return [svg("path", { d: path(points), fill: "none", style: `stroke: ${color(i.color)}`, "stroke-width": i.width, "stroke-linejoin": "round",
+      ...(i.dashed ? { "stroke-dasharray": "6 5" } : {}) }), ...out];
+  },
 };
-const modelName = m => m === "kpi" ? "最終成果" : m;
-document.title = `${data.model.name} | MMMレポート`;
-report.append(el("header", {},
-  el("h1", {}, data.model.name),
-  el("p", { class: "muted" }, `${data.project.name} / ${data.dataset.name} / 分析期間 ${dates[0].time}〜${dates[dates.length - 1].time} / 作成 ${data.created_at.slice(0, 10)}`)));
-section("要約", `金額と${outcome}の単位は、元のデータのままです。括弧の中は90%の確率で入る範囲です。`,
-  el("div", { class: "tiles" },
-    tile("有料チャネルのROI", ratio(total.roi.mean), `${ratio(total.roi.ci_low)}〜${ratio(total.roi.ci_high)}`),
-    tile(`有料チャネルが増やした${outcome}`, amount(total.incremental_outcome.mean), `${amount(total.incremental_outcome.ci_low)}〜${amount(total.incremental_outcome.ci_high)}`),
-    tile("全体に占める割合", percent(total.pct_of_contribution.mean), `${percent(total.pct_of_contribution.ci_low)}〜${percent(total.pct_of_contribution.ci_high)}`),
-    tile("広告費", amount(total.spend), `${paid.length}チャネル`)),
-  notConverged ? el("p", {}, status("fail"), " 学習が収束していません。以下の数値は使わず、学習し直してください。") : null,
-  failing.length === 0 ? el("p", {}, status("pass"), " モデルの確認項目は、すべて問題ありませんでした。")
-    : el("ul", {}, failing.map(c => el("li", {}, status(c.status), ` ${CHECKS[c.check][0]}(${modelName(c.model)}のモデル): ${CHECKS[c.check][1]}`))));
-
-// ---- 2. データとEDA ----
-const EDA = { kpi_variability: "KPIのばらつき", correlation: "相関", multicollinearity: "多重共線性", variability: "ばらつきの小ささ",
-  outliers: "外れ値", spend_without_media: "費用と広告量の食い違い", cost_outliers: "単価の外れ値" };
-const findings = data.eda.models.flatMap(m => m.findings.map(f => ({ model: m.model, ...f })))
-  .sort((a, b) => (b.severity === "fail") - (a.severity === "fail"));
-section("データと事前の確認", null,
-  table(["項目", "内容"], [
-    ["地域数", exact(summary.n_geos)],
-    ["データの期間", `${summary.first_date}〜${summary.last_date}(${summary.n_dates}時点)`],
-    ["有料チャネル", summary.channels.join("、")],
-    ["オーガニック", summary.organic_media.join("、") || "なし"],
-    ["統制変数", summary.controls.join("、") || "なし"]]),
-  findings.length ? table(["重大度", "項目", "対象"], findings.map(f => {
-    const at = f.message.indexOf(": "), parts = at < 0 ? [f.message] : f.message.slice(at + 2).split(", ");
-    const what = parts.length > 6 ? more(`${parts.length}件`, el("div", {}, parts.join(", "))) : (at < 0 ? f.message : parts.join(", "));
-    return [status(f.severity), `${EDA[f.check] || f.check}${data.eda.models.length > 1 ? `(${modelName(f.model)})` : ""}`, what];
-  })) : el("p", {}, "事前の確認では、指摘はありませんでした。"));
-
-// ---- 3. モデルの信頼性 ----
-const day = t => Date.parse(t) / 864e5;
-const xs = dates.map(d => day(d.time)), iso = v => new Date(v * 864e5).toISOString().slice(0, 10);
-const every = Math.max(1, Math.ceil(dates.length / 7));
-const accuracy = data.time_series.accuracy;
-section("モデルの信頼性", `日付ごとの誤差は平均${percent(100 * accuracy.national.mape)}(MAPE)、R²は${ratio(accuracy.national.r_squared)}です。`,
-  legend(["実績", "var(--s1)", true], ["予測(帯は90%の範囲)", "var(--s2)", true]),
-  lineChart({ xs, xText: v => iso(v), xTicks: xs.filter((_, i) => i % every === 0), format: amount, zero: false, series: [
-    { name: "実績", color: "var(--s1)", y: dates.map(d => d.actual) },
-    { name: "予測", color: "var(--s2)", y: dates.map(d => d.expected.mean), low: dates.map(d => d.expected.ci_low), high: dates.map(d => d.expected.ci_high) }] }),
-  ...data.health.models.map(m => el("div", {},
-    el("h3", { style: "margin-top:20px" }, `${data.health.models.length > 1 ? `${modelName(m.model)}のモデル: ` : ""}${m.health.checks.some(c => c.check === "convergence" && c.status === "fail") ? "収束していないため、ほかの項目も参考になりません" : `健全性スコア ${m.health.score.toFixed(0)} / 100`}`),
-    table(["判定", "項目", "値", "意味"], m.health.checks.map(c => {
-      const [name, meaning, format] = CHECKS[c.check];
-      const bad = c.channels.filter(x => x.status !== "pass").map(x => x.channel);
-      return [status(c.status), name, format && !none(c.value) ? format(c.value) : bad.join("、") || "–", meaning];
-    })))),
-  more("実績と予測の表", table(["日付", ">実績", ">予測(90%の範囲)"], dates.map(d => [d.time, exact(d.actual), range(d.expected, exact)]))));
-
-// ---- 4. 成果の内訳 ----
-const parts = [
-  { name: "ベースライン(広告以外)", color: "var(--neutral)", m: { incremental_outcome: data.channels.baseline.outcome, ...data.channels.baseline } },
-  ...[...paid, ...organic].map(m => ({ name: m.channel, color: "var(--s1)", m })).sort((a, b) => b.m.incremental_outcome.mean - a.m.incremental_outcome.mean)];
-section("成果の内訳", `${outcome}全体のうち、それぞれが生んだ割合です。`,
-  rowsChart(parts.map(p => ({ name: p.name, text: percent(p.m.pct_of_contribution.mean),
-    marks: [{ value: p.m.pct_of_contribution.mean, color: p.color }],
-    tip: [["全体に占める割合", range(p.m.pct_of_contribution, percent)], [outcome, range(p.m.incremental_outcome, amount)]] })), x => x + "%"),
-  more("表で見る", table(["", ">割合(90%の範囲)", `>${outcome}(90%の範囲)`], parts.map(p => [p.name, range(p.m.pct_of_contribution, percent), range(p.m.incremental_outcome, exact)]))));
-
-// ---- 5. チャネルの効率 ----
-const byRoi = [...paid].sort((a, b) => b.roi.mean - a.roi.mean);
-section("チャネルの効率", `ROIは広告費1あたりに増えた${outcome}、mROIは広告費をあと少し増やしたときのROIです。${isRevenue ? "点線は、増えた売上と広告費が等しくなる1.0です。" : ""}`,
-  rowsChart(byRoi.map(p => ({ name: p.channel, text: ratio(p.roi.mean),
-    marks: [{ dot: true, value: p.roi.mean, low: p.roi.ci_low, high: p.roi.ci_high, color: "var(--s1)" }],
-    tip: [["ROI", range(p.roi, ratio)], ["mROI", range(p.mroi, ratio)], ["広告費", amount(p.spend)]] })), String, { reference: isRevenue ? [1] : null }),
-  table(["チャネル", ">広告費", ">広告費の割合", ">ROI(90%の範囲)", ">mROI(90%の範囲)"],
-    [...byRoi, total].map(p => [label(p.channel), exact(p.spend), percent(p.pct_of_spend), range(p.roi, ratio), range(p.mroi, ratio)])));
-
-// ---- 6. 応答曲線 ----
-section("応答曲線", `広告費を0から今の2倍まで変えたときに、増える${outcome}です。丸は今の広告費です。曲線が寝ているほど、増やしても効果が伸びにくくなっています。`,
-  el("div", { class: "multiples" }, data.response_curves.curves.map(c => {
-    const spend = c.points.map(p => p[0]), now = (c.points.length - 1) / 2;
-    return el("div", {}, el("h3", {}, c.channel), lineChart({ W: 400, H: 200, xs: spend, xText: amount, xTicks: ticks(0, spend[spend.length - 1], 4), format: amount,
-      marker: [{ x: spend[now], y: c.points[now][1].mean, color: "var(--s1)" }],
-      series: [{ name: `増える${outcome}`, color: "var(--s1)", y: c.points.map(p => p[1].mean), low: c.points.map(p => p[1].ci_low), high: c.points.map(p => p[1].ci_high) }] }));
-  })),
-  more("表で見る", table(["チャネル", ">広告費", `>増える${outcome}(90%の範囲)`], data.response_curves.curves.flatMap(c => c.points.map(p => [c.channel, exact(p[0]), range(p[1], exact)])))));
-
-// ---- 7. リーチと頻度 ----
-if (data.frequency) section("リーチと頻度", "広告の表示回数の合計を変えずに、1人あたりの平均頻度だけを変えたときのROIです。青い丸は最適な頻度、灰色の丸は今の平均頻度に近い点です。",
-  el("div", { class: "multiples" }, data.frequency.channels.map(c => {
-    const f = c.points.map(p => p[0]), roi = c.points.map(p => p[1].mean);
-    const near = v => f.reduce((best, x, i) => Math.abs(x - v) < Math.abs(f[best] - v) ? i : best, 0);
-    return el("div", {}, el("h3", {}, c.channel),
-      el("p", { class: "muted" }, `最適 ${c.optimal.toFixed(1)}回 / 今の平均 ${c.current.toFixed(1)}回`),
-      lineChart({ W: 400, H: 200, xs: f, xText: v => v.toFixed(1), xTicks: ticks(f[0], f[f.length - 1], 5), format: x => +x.toFixed(2) + "",
-        marker: [{ x: f[near(c.current)], y: roi[near(c.current)], color: "var(--neutral)" }, { x: c.optimal, y: roi[near(c.optimal)], color: "var(--s1)" }],
-        series: [{ name: "ROI", color: "var(--s1)", y: roi, low: c.points.map(p => p[1].ci_low), high: c.points.map(p => p[1].ci_high) }] }));
-  })),
-  more("表で見る", table(["チャネル", ">平均頻度", ">ROI(90%の範囲)"], data.frequency.channels.flatMap(c => c.points.map(p => [c.channel, p[0].toFixed(1), range(p[1], ratio)])))));
-
-// ---- 8. フルファネル ----
-if (data.full_funnel) {
-  const via = data.full_funnel.mediator;
-  section("フルファネル", `ROIを、「${via.name}」を増やすことを通じた間接の効果と、それ以外の直接の効果に分けたものです。`,
-    legend(["直接", "var(--s1)"], ["間接", "var(--s2)"]),
-    rowsChart(data.full_funnel.roi.map(r => ({ name: r.channel, text: ratio(r.total.mean),
-      marks: [{ value: r.remaining.mean, color: "var(--s1)" }, { value: r.indirect.mean, from: r.remaining.mean, color: "var(--s2)" }],
-      tip: [["直接", range(r.remaining, ratio)], ["間接", range(r.indirect, ratio)], ["合計", range(r.total, ratio)]] })), String),
-    table(["チャネル", ">直接(90%の範囲)", ">間接(90%の範囲)", ">合計(90%の範囲)"], data.full_funnel.roi.map(r => [r.channel, range(r.remaining, ratio), range(r.indirect, ratio), range(r.total, ratio)])),
-    el("h3", { style: "margin-top:20px" }, `「${via.name}」への効果`),
-    table(["チャネル", ">増えた量(90%の範囲)", ">全体に占める割合(90%の範囲)"], via.paid.filter(p => p.channel !== TOTAL).map(p => [p.channel, range(p.incremental_outcome, exact), range(p.pct_of_contribution, percent)])));
+const text = i => el(i.title ? "h1" : "p", { textContent: i.text, style: { left: px(i.x), top: px(i.y), width: px(i.w), fontSize: px(i.size),
+  lineHeight: i.line_height, fontWeight: i.bold ? 700 : 400, color: color(i.color), textAlign: i.align, whiteSpace: i.one_line ? "nowrap" : "" } });
+function table(i) {
+  const cell = (tag, j, t, scope) => el(tag, { textContent: t, className: i.right[j] ? "right" : "", ...(scope && { scope }) });
+  const n = i.rows.length;
+  return el("table", { style: { left: px(i.x), top: px(i.y), width: px(i.widths.reduce((a, b) => a + b)), fontSize: px(i.size) } },
+    el("colgroup", {}, ...i.widths.map(w => el("col", { style: { width: px(w) } }))),
+    el("thead", {}, el("tr", {}, ...i.head.map((h, j) => cell("th", j, h, "col")))),
+    el("tbody", {}, ...i.rows.map((row, r) => el("tr", { className: i.foot && r === n - 1 ? "total" : i.foot && r === n - 2 ? "above-total" : "",
+      style: { height: px(i.row_height), color: r < i.n_red ? color("red") : "" } },
+      ...row.map((t, j) => j ? cell("td", j, t) : cell("th", j, t, "row"))))));
 }
-
-// ---- 9. 予算配分案 ----
-if (data.optimization) {
-  const { before, after, frequency, non_monotonic } = data.optimization;
-  const last = before.length - 1, rows = before.slice(0, last).map((b, i) => [b, after[i], frequency[i]]);
-  const change = (a, b) => none(a) || !a ? "–" : `${b >= a ? "+" : ""}${percent(100 * (b / a - 1))}`;
-  section("予算配分案", "応答曲線の平均をもとに計算した案です。過去と同じ単価と出し方で、広告費だけを変えた場合を想定しています。",
-    el("div", { class: "tiles" },
-      tile("広告費", amount(after[last].spend), `今と比べて ${change(before[last].spend, after[last].spend)}`),
-      tile(`増える${outcome}`, amount(after[last].incremental_outcome.mean), `今と比べて ${change(before[last].incremental_outcome.mean, after[last].incremental_outcome.mean)}`),
-      tile("ROI", ratio(after[last].roi.mean), `今は ${ratio(before[last].roi.mean)}`)),
-    legend(["今の配分", "var(--neutral)"], ["提案", "var(--s1)"]),
-    rowsChart(rows.map(([b, a]) => ({ name: b.channel, text: change(b.spend, a.spend),
-      marks: [{ value: b.spend, color: "var(--neutral)" }, { value: a.spend, color: "var(--s1)" }],
-      tip: [["今の広告費", amount(b.spend)], ["提案", amount(a.spend)], [`増える${outcome}の変化`, change(b.incremental_outcome.mean, a.incremental_outcome.mean)]] })), amount, { height: 10, lanes: 2 }),
-    table(["チャネル", ">今の広告費", ">提案", ">変化", `>今の${outcome}`, `>提案の${outcome}`, ">頻度"], [...rows, [before[last], after[last]]].map(([b, a, f]) => [label(b.channel), exact(b.spend), exact(a.spend), change(b.spend, a.spend),
-      exact(b.incremental_outcome.mean), exact(a.incremental_outcome.mean), none(f) ? "–" : f.toFixed(1)])),
-    non_monotonic.length ? el("p", {}, status("review"), ` ${non_monotonic.join("、")}は、広告費を増やすと効果が下がる区間があります。もっと良い配分が残っている可能性があります。`) : null);
+let now = 0;
+const sections = pages.map((page, k) => {
+  const picture = svg("svg", { width: 1280, height: 720, viewBox: "0 0 1280 720", role: "img", "aria-label": `${page.title}の図` });
+  const rest = [];
+  for (const i of page.items) {
+    if (draw[i.is]) picture.append(...draw[i.is](i));
+    else rest.push(i.is === "table" ? table(i) : text(i));
+  }
+  const views = pages.map((p, j) => [p, j]).filter(([p]) => p.tab === page.tab);
+  if (views.length > 1) {
+    const group = el("div", { className: "views", role: "group", ariaLabel: "表示の切り替え" });
+    for (const [p, j] of views) group.append(el("button", { type: "button", ariaPressed: String(j === k), onclick: () => go(j) }, p.view));
+    rest.push(group);
+  }
+  rest.push(el("footer", {}, el("span", {}, data.footer), el("b", {}, data.warning), el("span", {}, String(k + 1))));
+  return el("section", { className: "page", hidden: k > 0 }, picture, ...rest);
+});
+stage.append(...sections);
+const tabs = [...new Set(pages.map(p => p.tab))].map(name => {
+  const first = pages.findIndex(p => p.tab === name);
+  const button = el("button", { type: "button", onclick: () => go(first) }, name);
+  theme.before(button);
+  return [name, button];
+});
+const [back, next] = document.querySelectorAll(".turn");
+function go(k) {
+  now = Math.max(0, Math.min(pages.length - 1, k));
+  sections.forEach((s, j) => s.hidden = j !== now);
+  for (const [name, button] of tabs) name === pages[now].tab ? button.setAttribute("aria-current", "page") : button.removeAttribute("aria-current");
+  document.getElementById("count").textContent = `${now + 1} / ${pages.length}`;
+  back.disabled = now === 0;
+  next.disabled = now === pages.length - 1;
 }
-
-// ---- 10. 前提と設定 ----
-const json = x => el("pre", {}, JSON.stringify(x, null, 2));
-section("前提と設定", `計算は${data.engine}です。`,
-  more("列の対応", json(data.dataset.mapping)), more("モデルの設定と事前分布", json(data.spec)), more("学習の設定", json(data.sampling)),
-  data.optimize ? more("予算配分の条件", json(data.optimize)) : null);
+back.onclick = () => go(now - 1);
+next.onclick = () => go(now + 1);
+addEventListener("keydown", e => {
+  if (e.key === "ArrowRight" || e.key === "PageDown") go(now + 1);
+  if (e.key === "ArrowLeft" || e.key === "PageUp") go(now - 1);
+});
+function fit() {
+  const w = innerWidth, h = innerHeight, s = Math.max(0.5, Math.min(w / 1280, h / 765));
+  Object.assign(stage.style, { width: px(Math.max(1280, w / s)), transform: `scale(${s})`, top: px(Math.max(0, (h - 765 * s) / 2)) });
+}
+let dark = matchMedia("(prefers-color-scheme: dark)").matches;
+function paint(isDark = dark) {
+  document.body.className = isDark ? "dark" : "light";
+  theme.textContent = isDark ? "ライトにする" : "ダークにする";
+}
+theme.onclick = () => { dark = !dark; paint(); };
+// Paper is always light.
+addEventListener("beforeprint", () => paint(false));
+addEventListener("afterprint", () => paint());
+addEventListener("resize", fit);
+fit(); paint(); go(0);
 </script>
-</body>
 </html>

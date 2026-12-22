@@ -2,7 +2,7 @@
 name: meridian-result-visualization
 description: >-
   Shows the results of a fitted Meridian model with the meridian MCP tools: health, fit, channel
-  contribution and ROI, response curves, and an HTML report.
+  contribution and ROI, response curves, and a report in HTML and PowerPoint.
   Use when the user wants to view or share the results of a model, or change the look of the report.
   Don't use for running budget optimization (use meridian-budget-optimization) or building/fitting the model (use meridian-model-building).
 ---
@@ -52,6 +52,10 @@ A skill for explaining a fitted model and writing its report.
 
 *   Call `create_report`, with `optimize` if a budget scenario was agreed on. It
     adds a file and overwrites none, so there is no need to ask first.
-*   Give the user the path. The file holds the results, but neither the CSV nor
-    the draws. It opens offline.
+*   Pass `currency` (such as 円) if the user has said it, and `names` to show
+    channels by the names that the user calls them.
+*   Give the user both paths: the HTML file, which opens offline, and the
+    PowerPoint file, whose texts, tables and shapes can be edited. They hold the
+    results, but neither the CSV nor the draws.
+*   For the data before the fit, call `create_eda_report` instead.
 *   To change its look or its chapters, see [report.md](references/report.md).
