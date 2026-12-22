@@ -1,6 +1,7 @@
 //! Checks analysis and optimization against Meridian 2.3.0. See `reference/analysis.py`.
 
 use meridian::analysis::{Analyzer, PaidMetrics, Scenario, Scope, Stat};
+use meridian::health::{Check, review};
 use meridian::model::{MediaEffects, Model, ModelSpec};
 use meridian::optimize::{Goal, Options, optimize};
 use meridian::prior::Prior;
@@ -122,6 +123,53 @@ fn check_analysis(name: &str, a: &Analyzer, scope: &Scope, expected: &Value) {
     }
 }
 
+fn check_health(a: &Analyzer, expected: &Value) {
+    let health = review(a).unwrap();
+    for (name, highest) in &health.rhat {
+        if let Some(theirs) = expected["rhat"].get(name) {
+            check(name, &[*highest], theirs);
+        }
+    }
+    let statuses = expected["status"].as_object().unwrap();
+    assert_eq!(health.checks.len(), statuses.len(), "{:?}", health.checks);
+    for result in &health.checks {
+        let key = match result.check {
+            Check::Convergence => "ConvergenceCheck",
+            Check::Baseline => "BaselineCheck",
+            Check::PosteriorPredictive => "BayesianPPPCheck",
+            Check::GoodnessOfFit => "GoodnessOfFitCheck",
+            Check::PriorPosteriorShift => "PriorPosteriorShiftCheck",
+            Check::RoiConsistency => "ROIConsistencyCheck",
+            Check::ImplausibleRoi => "ImplausibleROICheck",
+            Check::HighVariance => "HighVarianceCheck",
+            Check::PotentialBias => "PotentialBiasCheck",
+        };
+        let status = |s| format!("{s:?}").to_uppercase();
+        assert_eq!(status(result.status), statuses[key].as_str().unwrap(), "{result:?}");
+        if result.check == Check::PosteriorPredictive {
+            check(key, &[result.value.unwrap()], &expected["p_value"]);
+        }
+        if !result.channels.is_empty() {
+            let theirs = &expected["channels"][key];
+            for (ours, theirs) in result.channels.iter().zip(theirs["status"].as_array().unwrap()) {
+                assert_eq!(status(ours.status), theirs.as_str().unwrap(), "{key}: {ours:?}");
+            }
+            let ours: Vec<f64> = result.channels.iter().map(|c| c.value.unwrap_or(f64::NAN)).collect();
+            check(key, &ours, &theirs["value"]);
+        }
+    }
+    check("health score", &[health.score], &expected["score"]);
+
+    let accuracy = a.predictive_accuracy(&Scope::default()).unwrap();
+    let ours = [accuracy.geo, accuracy.national].map(|a| [a.r_squared, a.mape, a.wmape]);
+    check("accuracy", ours.as_flattened(), &expected["accuracy"]);
+    let series = a.time_series(&Scope::default()).unwrap();
+    let ours: Vec<f64> =
+        series.iter().flat_map(|p| [p.expected.mean, p.expected.ci_low, p.expected.ci_high]).collect();
+    check("expected outcome", &ours, &expected["expected"]);
+    check("actual outcome", &series.iter().map(|p| p.actual).collect::<Vec<_>>(), &expected["actual"]);
+}
+
 #[test]
 fn full_funnel_matches_meridian() {
     let expected = &reference()["funnel"];
@@ -135,6 +183,7 @@ fn full_funnel_matches_meridian() {
     let funnel =
         Analyzer::new(&stage_2, &draws_2).unwrap().with_mediator(MEDIATOR, &stage_1, &draws_1).unwrap();
     check_analysis("funnel", &funnel, &Scope::default(), expected);
+    check_health(&Analyzer::new(&stage_2, &draws_2).unwrap(), &expected["health"]);
 
     let scope = Scope { confidence_level: 0.8, ..Default::default() };
     let rows = funnel.roi_decomposition(&scope).unwrap();
@@ -178,7 +227,13 @@ fn single_model_matches_meridian() {
         use_kpi: false,
         confidence_level: 0.8,
     };
-    check_analysis("single", &Analyzer::new(&model, &draws).unwrap(), &scope, expected);
+    let a = Analyzer::new(&model, &draws).unwrap();
+    check_analysis("single", &a, &scope, expected);
+
+    let prior = |mu| Prior::LogNormal { mu, sigma: 0.3 };
+    spec.priors.roi_m = Some([-3.0, 0.2, 3.0, 0.2].map(prior).into());
+    let model = Model::new(&load(true, true, 5), &spec).unwrap();
+    check_health(&Analyzer::new(&model, &draws).unwrap(), &expected["health"]);
 }
 
 #[test]
@@ -190,6 +245,7 @@ fn frequency_matches_meridian() {
     let a = Analyzer::new(&model, &draws).unwrap();
     let scope = Scope::default();
     check_analysis("frequency", &a, &scope, expected);
+    check_health(&a, &expected["health"]);
 
     let expected = &expected["optimal_frequency"];
     let curves = a.frequency_curves(&scope, None).unwrap();

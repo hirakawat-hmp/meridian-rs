@@ -108,6 +108,8 @@ impl Default for Priors {
     }
 }
 
+const DEFAULT_ROI: Prior = Prior::LogNormal { mu: 0.2, sigma: 0.9 };
+
 // Parameter blocks, by their position in `PARAMETERS`. A block of a paid channel
 // parameter is followed by that of the organic channels, so channel `m`, counting
 // both, is at `offsets[block] + m`.
@@ -178,6 +180,7 @@ pub struct Model {
     effect_unit: Vec<f64>,
     /// Prior of every parameter element, by position.
     priors: Vec<Prior>,
+    pub(crate) has_custom_roi_prior: bool,
     /// Positions of the sampled elements.
     free: Vec<usize>,
     /// Block `i` is at `offsets[i]..offsets[i + 1]`.
@@ -345,6 +348,7 @@ impl Model {
             outcome_scale,
             effect_unit,
             priors,
+            has_custom_roi_prior: spec.priors.roi_m.iter().flatten().any(|p| *p != DEFAULT_ROI),
             free,
             offsets,
         })
@@ -367,6 +371,15 @@ impl Model {
 
     fn block(&self, i: usize) -> Range<usize> {
         self.offsets[i]..self.offsets[i + 1]
+    }
+
+    pub(crate) fn is_sampled(&self, i: usize) -> bool {
+        !matches!(self.priors[i], Prior::Fixed(_))
+    }
+
+    /// Prior of the ROI of paid channel `m`.
+    pub(crate) fn roi_prior(&self, m: usize) -> Prior {
+        self.priors[self.offsets[EFFECT] + m]
     }
 
     /// Maps the sampler's unbounded vector to a full parameter vector.
@@ -752,7 +765,7 @@ fn check_variation(name: &str, values: &[f64], n_geos: usize, knot_per_time: boo
 
 fn default_roi_prior(data: &InputData, spend: &[f64]) -> Prior {
     if data.revenue_per_kpi.is_some() {
-        return Prior::LogNormal { mu: 0.2, sigma: 0.9 };
+        return DEFAULT_ROI;
     }
     let kpi: f64 = data.kpi.iter().sum();
     let mean = 0.4 * kpi / spend.iter().sum::<f64>();

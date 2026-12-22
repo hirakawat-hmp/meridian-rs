@@ -363,6 +363,7 @@ name = "meridian"
 version = "0.1.0"
 dependencies = [
  "csv",
+ "libm",
  "nuts-rs",
  "rand_distr",
  "serde_json",

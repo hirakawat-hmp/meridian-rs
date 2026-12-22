@@ -60,18 +60,20 @@ impl Stat {
     fn new(mut draws: Vec<f64>, confidence_level: f64) -> Stat {
         let mean = mean(&draws);
         draws.sort_by(f64::total_cmp);
-        let quantile = |p: f64| {
-            let at = p * (draws.len() - 1) as f64;
-            let (low, high) = (draws[at.floor() as usize], draws[at.ceil() as usize]);
-            low + (high - low) * at.fract()
-        };
         Stat {
             mean,
-            median: quantile(0.5),
-            ci_low: quantile((1.0 - confidence_level) / 2.0),
-            ci_high: quantile((1.0 + confidence_level) / 2.0),
+            median: quantile(&draws, 0.5),
+            ci_low: quantile(&draws, (1.0 - confidence_level) / 2.0),
+            ci_high: quantile(&draws, (1.0 + confidence_level) / 2.0),
         }
     }
+}
+
+/// Interpolates between the elements of `sorted`.
+pub(crate) fn quantile(sorted: &[f64], p: f64) -> f64 {
+    let at = p * (sorted.len() - 1) as f64;
+    let (low, high) = (sorted[at.floor() as usize], sorted[at.ceil() as usize]);
+    low + (high - low) * at.fract()
 }
 
 #[derive(Debug, Clone)]
@@ -116,6 +118,31 @@ pub struct Baseline {
     pub negative_probability: f64,
 }
 
+/// The outcome of all geos in scope on one date.
+#[derive(Debug, Clone)]
+pub struct TimePoint {
+    pub time: String,
+    pub actual: f64,
+    pub expected: Stat,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Accuracy {
+    pub r_squared: f64,
+    pub mape: f64,
+    /// Weighted by the actual outcome.
+    pub wmape: f64,
+}
+
+/// How close the mean expected outcome is to the actual one.
+#[derive(Debug, Clone, Copy)]
+pub struct PredictiveAccuracy {
+    /// Over each geo and date.
+    pub geo: Accuracy,
+    /// Over the dates, for the total of the geos.
+    pub national: Accuracy,
+}
+
 /// How the ROI of a channel depends on frequency, for the impressions of the past.
 #[derive(Debug, Clone)]
 pub struct FrequencyCurve {
@@ -150,8 +177,8 @@ pub struct Decomposition {
 
 pub struct Analyzer<'a> {
     pub(crate) model: &'a Model,
-    chain_lengths: Vec<usize>,
-    draws: Vec<&'a [f64]>,
+    pub(crate) chain_lengths: Vec<usize>,
+    pub(crate) draws: Vec<&'a [f64]>,
     mediators: Vec<Mediator<'a>>,
 }
 
@@ -319,6 +346,55 @@ impl<'a> Analyzer<'a> {
                 scope.confidence_level,
             ),
             outcome: Stat::new(draws, scope.confidence_level),
+        })
+    }
+
+    /// The fit of the model. A mediator counts as observed.
+    pub fn time_series(&self, scope: &Scope) -> Result<Vec<TimePoint>> {
+        let (weights, selected) = (self.weights(scope)?, self.selected(scope)?);
+        let expected = self.per_draw(|i| self.by_time(&self.own_outcome(i, &weights)));
+        let actual = self.by_time(&self.actual_outcome(&weights));
+        let in_scope = |t: &usize| selected.iter().skip(*t).step_by(self.model.n_times).any(|s| *s);
+        let point = |t: usize| TimePoint {
+            time: self.model.data.times[t].clone(),
+            actual: actual[t],
+            expected: Stat::new(expected.iter().map(|e| e[t]).collect(), scope.confidence_level),
+        };
+        Ok((0..self.model.n_times).filter(in_scope).map(point).collect())
+    }
+
+    /// A mediator counts as observed.
+    pub fn predictive_accuracy(&self, scope: &Scope) -> Result<PredictiveAccuracy> {
+        let (weights, selected) = (self.weights(scope)?, self.selected(scope)?);
+        let n_draws = self.draws.len() as f64;
+        let expected = parallel(self.draws.len(), |range| {
+            let mut sum = vec![0.0; weights.len()];
+            for i in range {
+                sum.iter_mut().zip(self.own_outcome(i, &weights)).for_each(|(s, y)| *s += y / n_draws);
+            }
+            sum
+        });
+        let expected: Vec<f64> = (0..weights.len()).map(|i| expected.iter().map(|e| e[i]).sum()).collect();
+        let actual = self.actual_outcome(&weights);
+        let accuracy = |actual: &[f64], expected: &[f64], used: &dyn Fn(usize) -> bool| {
+            let pairs: Vec<_> =
+                (0..actual.len()).filter(|i| used(*i)).map(|i| (actual[i], expected[i])).collect();
+            let average = |f: &dyn Fn(f64, f64) -> f64| {
+                pairs.iter().map(|(a, e)| f(*a, *e)).sum::<f64>() / pairs.len() as f64
+            };
+            let mean = average(&|a, _| a);
+            Accuracy {
+                r_squared: 1.0 - average(&|a, e| (a - e).powi(2)) / average(&|a, _| (a - mean).powi(2)),
+                mape: average(&|a, e| ((a - e) / a).abs()),
+                wmape: average(&|a, e| (a - e).abs()) / mean,
+            }
+        };
+        let n_times = self.model.n_times;
+        Ok(PredictiveAccuracy {
+            geo: accuracy(&actual, &expected, &|i| selected[i]),
+            national: accuracy(&self.by_time(&actual), &self.by_time(&expected), &|t| {
+                selected.iter().skip(t).step_by(n_times).any(|s| *s)
+            }),
         })
     }
 
@@ -551,7 +627,7 @@ impl<'a> Analyzer<'a> {
     }
 
     /// Outcome in scope per unit of the scaled KPI, `[geo][time]`.
-    fn weights(&self, scope: &Scope) -> Result<Vec<f64>> {
+    pub(crate) fn weights(&self, scope: &Scope) -> Result<Vec<f64>> {
         let (model, data) = (self.model, &self.model.data);
         let revenue = data.revenue_per_kpi.as_ref().filter(|_| !scope.use_kpi);
         let weight = |(i, selected): (usize, bool)| {
@@ -561,7 +637,7 @@ impl<'a> Analyzer<'a> {
         Ok(self.selected(scope)?.into_iter().enumerate().map(weight).collect())
     }
 
-    fn per_draw<T: Send>(&self, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    pub(crate) fn per_draw<T: Send>(&self, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
         parallel(self.draws.len(), |range| range.map(&f).collect::<Vec<_>>()).into_iter().flatten().collect()
     }
 
@@ -612,6 +688,38 @@ impl<'a> Analyzer<'a> {
             expected_outcome(x.model, x.draws[draw], &weights, |m| with_media || m >= n_paid)
         });
         own + through.sum::<f64>()
+    }
+
+    /// Expected outcome of this model alone, `[geo][time]`.
+    pub(crate) fn own_outcome(&self, draw: usize, weights: &[f64]) -> Vec<f64> {
+        let (model, theta) = (self.model, self.draws[draw]);
+        let mut y = model.expected_without_media(theta);
+        for m in 0..model.media.len() {
+            let c = model.channel_forward(m, theta);
+            for ((y, x), beta) in
+                y.chunks_mut(model.n_times).zip(c.transformed.output.chunks(model.n_times)).zip(c.beta)
+            {
+                y.iter_mut().zip(x).for_each(|(y, x)| *y += beta * x);
+            }
+        }
+        let center = model.kpi_mean / model.kpi_sd;
+        y.iter().zip(weights).map(|(y, w)| w * (y + center)).collect()
+    }
+
+    /// `[geo][time]`
+    pub(crate) fn actual_outcome(&self, weights: &[f64]) -> Vec<f64> {
+        let (data, model) = (&self.model.data, self.model);
+        let per_kpi = |i: usize| weights[i] / (data.population[i / model.n_times] * model.kpi_sd);
+        data.kpi.iter().enumerate().map(|(i, kpi)| kpi * per_kpi(i)).collect()
+    }
+
+    /// Sums `[geo][time]` over the geos.
+    fn by_time(&self, values: &[f64]) -> Vec<f64> {
+        let mut out = vec![0.0; self.model.n_times];
+        for geo in values.chunks(self.model.n_times) {
+            out.iter_mut().zip(geo).for_each(|(o, x)| *o += x);
+        }
+        out
     }
 
     fn mean_expected_outcome(&self, scope: &Scope) -> Result<f64> {

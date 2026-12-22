@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 csv = "1.4.0"
+libm = "0.2.16"
 nuts-rs = "0.19.1"
 rand_distr = "0.6.0"
 

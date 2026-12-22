@@ -344,7 +344,7 @@ fn outliers(dates: &[String], x: &[f64]) -> Vec<(String, f64)> {
 }
 
 /// NaN if either is constant.
-fn correlation(x: &[f64], y: &[f64]) -> f64 {
+pub(crate) fn correlation(x: &[f64], y: &[f64]) -> f64 {
     // The mean of equal values is not exact.
     let constant = |x: &[f64]| x.iter().all(|v| *v == x[0]);
     if constant(x) || constant(y) {

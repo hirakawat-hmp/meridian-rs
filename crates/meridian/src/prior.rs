@@ -98,6 +98,40 @@ impl Prior {
         }
     }
 
+    pub(crate) fn mean(self) -> f64 {
+        match self {
+            Prior::Fixed(v) => v,
+            Prior::Normal { mean, .. } => mean,
+            Prior::HalfNormal { sd } => sd * std::f64::consts::FRAC_2_PI.sqrt(),
+            Prior::LogNormal { mu, sigma } => (mu + sigma * sigma / 2.0).exp(),
+            Prior::ShiftedLogNormal { mu, sigma, shift } => shift + (mu + sigma * sigma / 2.0).exp(),
+            Prior::Uniform { low, high } => (low + high) / 2.0,
+            Prior::TruncatedNormal { mean, sd, low, high } => {
+                let (a, b) = ((low - mean) / sd, (high - mean) / sd);
+                let density = |z: f64| (-0.5 * z * z).exp() / (2.0 * std::f64::consts::PI).sqrt();
+                mean + sd * (density(a) - density(b)) / (normal_cdf(b) - normal_cdf(a))
+            }
+            Prior::Beta { a, b } => a / (a + b),
+        }
+    }
+
+    /// `None` for a beta prior, whose quantiles have no closed form.
+    pub(crate) fn quantile(self, p: f64) -> Option<f64> {
+        Some(match self {
+            Prior::Fixed(v) => v,
+            Prior::Normal { mean, sd } => mean + sd * normal_quantile(p),
+            Prior::HalfNormal { sd } => sd * normal_quantile((1.0 + p) / 2.0),
+            Prior::LogNormal { mu, sigma } => (mu + sigma * normal_quantile(p)).exp(),
+            Prior::ShiftedLogNormal { mu, sigma, shift } => shift + (mu + sigma * normal_quantile(p)).exp(),
+            Prior::Uniform { low, high } => low + p * (high - low),
+            Prior::TruncatedNormal { mean, sd, low, high } => {
+                let (a, b) = (normal_cdf((low - mean) / sd), normal_cdf((high - mean) / sd));
+                mean + sd * normal_quantile(a + p * (b - a))
+            }
+            Prior::Beta { .. } => return None,
+        })
+    }
+
     /// Only for valid priors.
     pub(crate) fn sample(self, rng: &mut impl Rng) -> f64 {
         let mut normal = |mean: f64, sd: f64| mean + sd * rng.sample::<f64, _>(StandardNormal);
@@ -146,6 +180,19 @@ impl Prior {
     }
 }
 
+pub(crate) fn normal_cdf(z: f64) -> f64 {
+    0.5 * libm::erfc(-z / std::f64::consts::SQRT_2)
+}
+
+fn normal_quantile(p: f64) -> f64 {
+    let (mut low, mut high) = (-40.0, 40.0);
+    for _ in 0..80 {
+        let middle = (low + high) / 2.0;
+        if normal_cdf(middle) < p { low = middle } else { high = middle }
+    }
+    low
+}
+
 #[cfg(test)]
 mod tests {
     use nuts_rs::rand::{SeedableRng, rngs::StdRng};
@@ -179,6 +226,10 @@ mod tests {
             let n = 100_000;
             let ours = (0..n).map(|_| p.sample(&mut rng)).sum::<f64>() / n as f64;
             assert!((ours - mean).abs() < 4.0 * (variance / n as f64).sqrt(), "{p:?}: {ours} vs {mean}");
+            assert!((p.mean() - mean).abs() < 1e-6 * mean.abs(), "{p:?}: {} vs {mean}", p.mean());
+            let Some(quantile) = p.quantile(0.3) else { continue };
+            let below = (0..n).filter(|_| p.sample(&mut rng) < quantile).count() as f64 / n as f64;
+            assert!((below - 0.3).abs() < 4.0 * (0.21 / n as f64).sqrt(), "{p:?}: {below}");
         }
     }
 

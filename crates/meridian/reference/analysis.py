@@ -19,7 +19,8 @@ import pandas as pd
 import density
 from meridian import backend, constants
 from meridian.analysis import analyzer, optimizer, tensors, visualizer
-from meridian.model import equations, model, prior_distribution, spec
+from meridian.analysis.review import checks, configs, results, reviewer
+from meridian.model import context, equations, model, prior_distribution, spec
 from meridian.templates import formatter
 
 METRICS = ["mean", "median", "ci_lo", "ci_hi"]
@@ -120,6 +121,46 @@ def optimal_frequency(a):
   }
 
 
+def health(mmm, roi_prior=None):
+  """The checks of `ModelReviewer`, even if the model did not converge.
+
+  `roi_prior` is what the checks take for the prior, to set them off.
+  """
+  ctx = mmm.model_context
+  if roi_prior:
+    prior = dataclasses.replace(ctx.model_spec.prior, roi_m=roi_prior)
+    ctx = context.ModelContext(input_data=ctx.input_data, model_spec=dataclasses.replace(ctx.model_spec, prior=prior))
+  args = dict(model_context=ctx, inference_data=mmm.inference_data)
+  r = reviewer.ModelReviewer(**args)
+  r._run_and_handle(checks.ConvergenceCheck, configs.ConvergenceConfig())
+  for check, config in reviewer._POST_CONVERGENCE_CHECKS.items():
+    if r._is_relevant(check):
+      r._run_and_handle(check, config)
+  status = lambda result: result.case.status.name
+  value = lambda c: next(
+      (float(getattr(c, k)) for k in ["posterior_roi_mean", "roi_mean", "max_abs_correlation"] if hasattr(c, k)), None)
+  rhat = {k: np.asarray(v, dtype=np.float64) for k, v in r._analyzer.get_rhat().items()}
+  fit = r._analyzer.expected_vs_actual_data(aggregate_geos=True)
+  accuracy = r._analyzer.predictive_accuracy().value
+  p = r._results[checks.BayesianPPPCheck].bayesian_ppp
+  converged = r._results[checks.ConvergenceCheck].case
+  return {
+      "status": {k.__name__: status(v) for k, v in r._results.items()},
+      "score": 0.0 if converged is results.ConvergenceCases.NOT_CONVERGED else float(r._compute_health_score()),
+      "p_value": p,
+      "rhat": {k: float(np.nanmax(rhat[k])) for k in ["knot_values", "sigma", "alpha_m", "eta_m", "gamma_c"] if k in rhat},
+      "channels": {
+          k.__name__: {
+              "status": [status(c) for c in v.channel_results],
+              "value": [c.relative_width_ratio * c.spend_share if k is checks.HighVarianceCheck else value(c) for c in v.channel_results],
+          }
+          for k, v in r._results.items() if hasattr(v, "channel_results")},
+      "accuracy": accuracy.sel(metric=["R_Squared", "MAPE", "wMAPE"]).transpose("geo_granularity", "metric").values.tolist(),
+      "expected": fit.expected.sel(metric=["mean", "ci_lo", "ci_hi"]).values.tolist(),
+      "actual": fit.actual.values.tolist(),
+  }
+
+
 def decay(a, confidence_level):
   """As in the notebook's `plot_compounding_adstock_decay`, before it plots."""
   lags = a.model_context.model_spec.max_lag + max(m.model_context.model_spec.max_lag for m in a._mediator_models.values())
@@ -171,17 +212,20 @@ if __name__ == "__main__":
       "frequency": {
           "draws": [draws(frequency)],
           **analyze(frequency_analyzer, (2.0, 1.5)),
+          "health": health(frequency),
           "optimal_frequency": optimal_frequency(frequency_analyzer),
       },
       "funnel": {
           "draws": [draws(stage_1), draws(stage_2)],
           **analyze(funnel, (1.3, 1.0)),
+          "health": health(stage_2),
           "roi_decomposition": roi.drop(columns="channel").values.tolist(),
           "adstock_decay": decay(funnel, 0.8),
       },
       "single": {
           "draws": [draws(single)],
           "times": [times[0], times[-1]],
+          "health": health(single, backend.tfd.LogNormal(np.array([-3.0, 0.2, 3.0, 0.2]), np.float64(0.3))),
           **analyze(analyzer.Analyzer(meridian=single), (3.0, 1.5), selected_geos=["Geo3", "Geo17"],
                     selected_times=times, confidence_level=0.8),
       },
