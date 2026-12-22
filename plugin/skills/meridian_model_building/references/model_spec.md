@@ -71,6 +71,8 @@ then on. Only for paid channels.
     `half_normal` with an `sd` of 0.5 by default.
 *   `changepoint_effects` is the `media_effects` of these channels, `log_normal`
     by default.
+*   Set `n_tune` of `sampling` to 3000. With fewer, some chains can stay at a
+    different answer, and the model does not converge.
 *   Not with `roi_calibration` of the same channel, nor in a full-funnel model.
 *   For the ROI of an interval, call `get_results` with its dates as `period`.
 
