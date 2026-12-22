@@ -1,7 +1,7 @@
 //! Checks analysis and optimization against Meridian 2.3.0. See `reference/analysis.py`.
 
 use meridian::analysis::{Analyzer, OrganicMetrics, PaidMetrics, Scenario, Scope, Stat};
-use meridian::health::{Check, review};
+use meridian::health::{Check, Status, review};
 use meridian::model::{MediaEffects, Model, ModelSpec};
 use meridian::optimize::{Goal, Options, optimize};
 use meridian::prior::Prior;
@@ -297,6 +297,22 @@ fn frequency_matches_meridian() {
         ("optimized_cpik", vec![best.cpik]),
     ] {
         check(key, &list(stats), &expected[key]);
+    }
+}
+
+/// Meridian gives REVIEW without channels then. Without revenue it leaves the check out.
+#[test]
+fn a_model_without_controls_is_to_review() {
+    for (revenue, expected) in [(true, Some(Status::Review)), (false, None)] {
+        let mut data = load(true, revenue, 0);
+        data.controls.clear();
+        let model = Model::new(&data, &ModelSpec { knots: Knots::Count(3), ..Default::default() }).unwrap();
+        let draws: Vec<_> = (0..4).map(|i| model.constrain(&vec![0.1 * i as f64; model.dim()])).collect();
+        let chains = [ChainDraws { draws, ..Default::default() }];
+        let health = review(&Analyzer::new(&model, &chains).unwrap()).unwrap();
+        let bias = health.checks.iter().find(|c| c.check == Check::PotentialBias);
+        assert_eq!(bias.map(|c| c.status), expected);
+        assert!(bias.is_none_or(|c| c.channels.is_empty() && c.value.is_none()));
     }
 }
 
