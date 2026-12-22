@@ -562,8 +562,7 @@ fn health(d: &Data, w: &Words, out: &mut Vec<Page>) {
             _ => 2,
         });
         let spec = if i == 0 { &d.spec["model"] } else { &d.spec["full_funnel"]["model"] };
-        let has_holdout = !spec["holdout"].is_null();
-        let rows = checks.iter().map(|c| check_row(c, has_holdout, w)).collect();
+        let rows = checks.iter().map(|c| check_row(c, spec, w)).collect();
         let columns = [
             ("確認", 160.0, false),
             ("判定", 100.0, false),
@@ -590,7 +589,7 @@ fn health(d: &Data, w: &Words, out: &mut Vec<Page>) {
     }
 }
 
-fn check_row(c: &Check, has_holdout: bool, w: &Words) -> Vec<String> {
+fn check_row(c: &Check, spec: &Value, w: &Words) -> Vec<String> {
     let value = |f: fn(f64) -> String| c.value.map_or("計算できない".into(), f);
     let (name, result, limit, meaning) = match c.check.as_str() {
         "convergence" => (
@@ -599,6 +598,9 @@ fn check_row(c: &Check, has_holdout: bool, w: &Words) -> Vec<String> {
             "1.2未満",
             "学習を繰り返しても、同じ答えになるか",
         ),
+        "baseline" if spec["positive_total_baseline"] == true => {
+            ("ベースライン", "合計が負にならない設定".into(), "–", "設定で防いでいるので、確認にはならない")
+        }
         "baseline" => (
             "ベースライン",
             value(|v| format!("負になる確率 {}", percent(v, 0))),
@@ -611,7 +613,7 @@ fn check_row(c: &Check, has_holdout: bool, w: &Words) -> Vec<String> {
             "0.05以上",
             "成果の合計を再現できているか",
         ),
-        "goodness_of_fit" if has_holdout => (
+        "goodness_of_fit" if !spec["holdout"].is_null() => (
             "当てはまり",
             value(|v| format!("R²の最小 {}", decimals(v, 2))),
             "0より大きい",
@@ -778,8 +780,9 @@ fn contributions(c: &Channels, w: &Words) -> Page {
         (format!("施策 {treated:.0}%"), treated_at, width[2]),
         (format!("広告 {:.0}%", ads.mean), cut_at, width[3]),
     ];
-    let mut above_until = 0.0;
-    for (i, (label, x, room)) in names.into_iter().enumerate() {
+    // From the right, so that the last one stays on the page.
+    let mut above_from = RIGHT;
+    for (i, (label, x, room)) in names.into_iter().enumerate().rev() {
         if parts[i] == 0.0 {
             continue;
         }
@@ -788,8 +791,8 @@ fn contributions(c: &Channels, w: &Words) -> Page {
         if wide + 24.0 <= room {
             page.add(text(x + 12.0, 206.0, room - 12.0, label).size(16.0).bold().color(color));
         } else {
-            let x = x.min(RIGHT - wide - 4.0).max(above_until);
-            above_until = x + wide + 16.0;
+            let x = x.min(above_from - wide - 4.0);
+            above_from = x - 12.0;
             page.add(text(x, 146.0, wide + 4.0, label).size(16.0).bold());
         }
     }
@@ -1572,6 +1575,9 @@ fn settings(d: &Data, w: &Words, out: &mut Vec<Page>) {
     if !w.chosen_geos.is_empty() {
         let names = fit(&w.chosen_geos.join("、"), 16.0, 380.0);
         rows.insert(rows.len() - 1, vec!["対象の地域".into(), format!("{}（{names}）", w.place())]);
+    }
+    if model["positive_total_baseline"] == true {
+        rows.insert(3, vec!["ベースライン".into(), "合計が負にならないように制限".into()]);
     }
     let holdout = &model["holdout"];
     if !holdout.is_null() {

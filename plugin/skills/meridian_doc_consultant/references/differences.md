@@ -41,6 +41,8 @@ If the documentation recommends one of these, say that it is not available here.
     `organic_rf_prior_type` are `organic_prior_types`, and
     `non_media_treatments_prior_type` is `treatment_prior_types`.
 *   `enable_aks` is `"knots": "automatic"` here.
+    `allows_negative_aggregate_baseline=False` is
+    `"positive_total_baseline": true`.
 *   `changepoint_media_effects_dist` is `changepoint_effects` here. Channels with
     `changepoints` have the prior type that `paid_prior_types` gives them. The
     `changepoint_effect` of a budget is `changing_effect`, the same for all

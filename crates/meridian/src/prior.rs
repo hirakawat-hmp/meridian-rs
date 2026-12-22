@@ -188,6 +188,18 @@ pub(crate) fn normal_cdf(z: f64) -> f64 {
     0.5 * libm::erfc(-z / std::f64::consts::SQRT_2)
 }
 
+/// The logarithm of the probability above `z`, and the density at `z` over that probability.
+pub(crate) fn ln_normal_tail(z: f64) -> (f64, f64) {
+    let ln_density = -0.5 * z * z - 0.5 * (2.0 * std::f64::consts::PI).ln();
+    if z < 30.0 {
+        let above = normal_cdf(-z);
+        return (above.ln(), ln_density.exp() / above);
+    }
+    // Before the probability rounds to 0.
+    let series = 1.0 - z.powi(-2) + 3.0 * z.powi(-4);
+    (ln_density + (series / z).ln(), z / series)
+}
+
 fn normal_quantile(p: f64) -> f64 {
     let (mut low, mut high) = (-40.0, 40.0);
     for _ in 0..80 {
@@ -234,6 +246,16 @@ mod tests {
             let Some(quantile) = p.quantile(0.3) else { continue };
             let below = (0..n).filter(|_| p.sample(&mut rng) < quantile).count() as f64 / n as f64;
             assert!((below - 0.3).abs() < 4.0 * (0.21 / n as f64).sqrt(), "{p:?}: {below}");
+        }
+    }
+
+    #[test]
+    fn tail_is_smooth() {
+        let h = 1e-5;
+        for z in [-3.0, 0.0, 8.0, 29.9999999, 30.0, 60.0] {
+            let slope = (ln_normal_tail(z + h).0 - ln_normal_tail(z - h).0) / (2.0 * h);
+            let hazard = ln_normal_tail(z).1;
+            assert!((slope + hazard).abs() < 2e-3 * (1.0 + hazard), "{z}: {slope}, {hazard}");
         }
     }
 

@@ -26,7 +26,6 @@
 
 - 複数モデルの予算最適化(`MultiModelBudgetOptimizer`、2.3.0で追加)
 - 実験結果からROIの事前分布を作る機能(`CalibrationBuilder`)
-- ベースラインの合計を負にしない設定(`allows_negative_aggregate_baseline`)
 - 新しいデータでの予測と予算最適化(`new_data`)
 - 地域や日付に分かれていない広告費の入力
 

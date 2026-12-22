@@ -227,7 +227,19 @@ def evaluate(data, model_spec, n_points=3):
       if place in theta and "contribution" in name and "contribution" not in place:
         theta[place] = theta[place] / 40
     theta = {k: np.asarray(v, dtype=np.float64) for k, v in theta.items()}
-    value, grad = jax.value_and_grad(lambda x: density.log_prob(**{names.get(k, k): v for k, v in x.items()}))(theta)
+    limit = ctx.aggregate_baseline_constraint
+
+    def log_prob(x):
+      x = {names.get(k, k): v for k, v in x.items()}
+      if limit is not None:
+        rotated = limit.knot_rotation_matrix @ x.pop("knot_values")
+        x |= {"rotated_knot_0": rotated[0], "rotated_knot_rest": rotated[1:]}
+      return density.log_prob(**x)
+
+    if limit is not None:
+      # Far enough from a negative baseline.
+      theta["knot_values"] += 5 * limit.knot_rotation_matrix[0]
+    value, grad = jax.value_and_grad(log_prob)(theta)
     keep = [k for k in theta if k not in fixed]
     fill = {k: np.full(theta[k].shape, np.nan) for k in fixed if k in theta}
     merge = lambda x: merge_frequency(merge_changepoints(ctx, x), fill)
@@ -346,5 +358,8 @@ if __name__ == "__main__":
               changepoint_media_effects_dist="normal",
               changepoints={"Channel0": ["2022-06-27"], "Channel2": ["2022-01-03", "2023-01-02"]}),
           n_points=2),
+      "positive_baseline": evaluate(
+          load_data(geo=True, media_only_dates=5, n_treatments=1),
+          spec.ModelSpec(knots=10, allows_negative_aggregate_baseline=False)),
   }
   (DATA / "density.json").write_text(json.dumps(cases).replace("NaN", "null"))

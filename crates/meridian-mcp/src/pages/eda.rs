@@ -478,10 +478,17 @@ fn expectations(priors: &super::Priors, spec: &Value, w: &Words, out: &mut Vec<P
         }
         page.add(text(876.0, 150.0, 356.0, "想定の良し悪しを見る").size(18.0).bold());
         let negative = priors.negative_baseline_probability;
-        let mut notes = vec![(
-            format!("ベースラインが負になる確率 {}", percent(negative, 0)),
-            format!("広告がないときの{}が負になる想定は、広告を大きく見すぎている。", w.outcome()),
-        )];
+        let mut notes = vec![if spec["model"]["positive_total_baseline"] == true {
+            (
+                "ベースラインは負にならない設定".into(),
+                format!("広告がないときの{}は、合計が負にならないように制限した。", w.outcome()),
+            )
+        } else {
+            (
+                format!("ベースラインが負になる確率 {}", percent(negative, 0)),
+                format!("広告がないときの{}が負になる想定は、広告を大きく見すぎている。", w.outcome()),
+            )
+        }];
         match spec["model"]["priors"]["roi_m"].as_array().map(Vec::len) {
             _ if spec["model"]["roi_calibration"].as_array().is_some_and(|p| !p.is_empty()) => notes.push((
                 "一部の期間についての想定".into(),

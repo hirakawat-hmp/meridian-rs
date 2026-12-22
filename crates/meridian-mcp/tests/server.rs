@@ -458,6 +458,7 @@ fn reports_on_awkward_data() {
             model["changepoints"] = json!({ &names[0]: [dates[25]] });
         } else {
             model["knots"] = json!("automatic");
+            model["positive_total_baseline"] = json!(true);
             model["paid_prior_types"] = json!(["contribution"]);
             model["treatment_prior_types"] = json!(["coefficient"]);
         }
