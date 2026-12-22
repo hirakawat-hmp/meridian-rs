@@ -569,8 +569,8 @@ impl<'a> Analyzer<'a> {
         })
     }
 
-    /// The best frequency of each paid channel that has one, out of `grid`. By default the
-    /// grid goes from 1 to the highest frequency in the data in steps of 0.1.
+    /// The best frequency of each paid channel that has one and runs in the scope, out of `grid`.
+    /// By default the grid goes from 1 to the highest frequency in the data in steps of 0.1.
     pub fn frequency_curves(&self, scope: &Scope, grid: Option<&[f64]>) -> Result<Vec<FrequencyCurve>> {
         let weights = self.weights(scope)?;
         let selected = self.selected(scope)?;
@@ -584,7 +584,20 @@ impl<'a> Analyzer<'a> {
         if grid.is_empty() || grid.iter().any(|f| !f.is_finite() || *f <= 0.0) {
             return Err("frequencies must be greater than 0".into());
         }
-        let channels: Vec<usize> = with_frequency.map(|(m, _)| m).collect();
+        // Reach and impressions on the dates in scope.
+        let delivered = |m: usize| {
+            let c = &self.model.data.channels[m];
+            let earlier = self.model.n_media_times - self.model.n_times;
+            let (mut reach, mut impressions) = (0.0, 0.0);
+            for (i, _) in selected.iter().enumerate().filter(|(_, s)| **s) {
+                let i = i + (i / self.model.n_times + 1) * earlier;
+                reach += c.media[i];
+                impressions += c.media[i] * c.frequency.as_ref().map_or(1.0, |f| f[i]);
+            }
+            (reach, impressions)
+        };
+        let runs = |m: &usize| spend[*m] > 0.0 && delivered(*m).1 > 0.0;
+        let channels: Vec<usize> = with_frequency.map(|(m, _)| m).filter(runs).collect();
         // [draw], each the paths of the paid channels.
         let paths = self.per_draw(|i| self.paid_paths(i, &weights));
         let roi = |m: usize, scenario: Scenario, less: Scenario, spend: f64| {
@@ -609,17 +622,9 @@ impl<'a> Analyzer<'a> {
                 multiplier: 1.0 + MARGINAL_INCREASE,
                 frequency: Some(optimal * (1.0 + MARGINAL_INCREASE)),
             };
-            let c = &self.model.data.channels[m];
-            let earlier = self.model.n_media_times - self.model.n_times;
-            // Reach and impressions on the dates in scope.
-            let (mut reach, mut impressions) = (0.0, 0.0);
-            for (i, _) in selected.iter().enumerate().filter(|(_, s)| **s) {
-                let i = i + (i / self.model.n_times + 1) * earlier;
-                reach += c.media[i];
-                impressions += c.media[i] * c.frequency.as_ref().map_or(1.0, |f| f[i]);
-            }
+            let (reach, impressions) = delivered(m);
             FrequencyCurve {
-                channel: c.name.clone(),
+                channel: self.model.data.channels[m].name.clone(),
                 points,
                 current: impressions / reach,
                 optimal,
