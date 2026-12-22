@@ -360,11 +360,7 @@ fn geo_and_time(data: &Data, w: &Words, out: &mut Vec<Page>) {
         }
         page.add(text(876.0, 150.0, 356.0, "設定に関わること").size(18.0).bold());
         let n = w.dates.len();
-        let sections = match &data.spec["model"]["knots"] {
-            Value::Object(o) if o.contains_key("count") => o["count"].as_u64().unwrap_or_default() as usize,
-            Value::Object(o) => o.values().next().and_then(Value::as_array).map_or(n, Vec::len),
-            _ => n,
-        };
+        let sections = data.models[0].n_knots;
         let advice = if most.is_some() {
             "細かくしすぎると、広告の効果と季節の波を見分けにくい。"
         } else {

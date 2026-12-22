@@ -9,6 +9,7 @@ pub mod data;
 pub mod eda;
 pub mod health;
 pub mod holdout;
+mod knots;
 pub mod model;
 pub mod optimize;
 pub mod prior;

@@ -12,6 +12,7 @@ use meridian::health::review;
 use meridian::model::Model;
 use meridian::optimize::{Goal, Options, optimize};
 use meridian::sample::SampleSettings;
+use meridian::transform::Knots;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
@@ -367,6 +368,9 @@ pub fn eda_stages(data: InputData, spec: Spec) -> Result<Vec<(Value, Eda)>> {
             "n_data_points": eda.n_data_points,
             "n_parameters": eda.n_parameters,
         });
+        if spec.knots == Knots::Automatic {
+            out["knots"] = json!(eda.knots);
+        }
         // Without this the priors cannot be checked, and the findings tell why.
         if let Ok(model) = Model::new(&data, &spec) {
             out["priors"] = to_json(&check_priors(&model, 500, 0)?);

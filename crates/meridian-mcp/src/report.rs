@@ -224,6 +224,7 @@ fn details(eda: &Eda) -> Map<String, Value> {
         })
     });
     let out = json!({
+        "n_knots": eda.knots.len(),
         "variables": eda.variables,
         "correlation": to_json(correlation),
         "max_correlation_in_a_geo": worst(&mut in_geos),

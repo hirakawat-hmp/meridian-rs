@@ -318,7 +318,8 @@ impl Model {
         let n_channels = n_paid + n_organic;
         let channel_names = data.channel_names();
         let national = data.is_national();
-        let (n_knots, knots) = spec.knots.weights(n_times, national)?;
+        let chosen_knots = spec.knots.choose(data)?;
+        let (n_knots, knots) = chosen_knots.weights(n_times, national)?;
 
         let baseline_geo = match &spec.baseline_geo {
             Some(name) => {
@@ -348,7 +349,7 @@ impl Model {
             prior_types.extend(types.iter().cycle().take(n));
         }
         let calibrated = calibrated_dates(data, &spec.roi_calibration)?;
-        let intervals = intervals(data, &spec.changepoints, &spec.knots.times(n_times, national)?)?;
+        let intervals = intervals(data, &spec.changepoints, &chosen_knots.times(n_times, national)?)?;
         if let Some(m) = (0..n_paid).find(|&m| calibrated[m].is_some() && intervals[m].len() > 1) {
             let name = channel_names[m];
             return Err(format!("`{name}` cannot have both changepoints and an ROI calibration").into());

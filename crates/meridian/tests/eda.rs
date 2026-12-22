@@ -139,6 +139,29 @@ fn checks_match_meridian() {
     }
 }
 
+#[test]
+fn automatic_knots_match_meridian() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/knots.json");
+    let cases: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    for (name, expected) in cases.as_object().unwrap() {
+        let data = match name.as_str() {
+            "national" => load(false, true, 0),
+            "geo" => load(true, true, 5),
+            geo => {
+                let mut data = load(true, true, 0);
+                let (g, n) = (geo.parse::<usize>().unwrap(), data.times.len());
+                data.kpi = data.kpi[g * n..][..n].repeat(data.geos.len());
+                data
+            }
+        };
+        let expected = serde_json::from_value(expected.clone()).unwrap();
+        assert_eq!(Knots::Automatic.choose(&data).unwrap(), Knots::At(expected), "{name}");
+    }
+    let mut data = load(false, true, 0);
+    data.times.truncate(8);
+    assert!(Knots::Automatic.choose(&data).is_err());
+}
+
 /// The mean of the ROI prior and of the contribution prior are known.
 #[test]
 fn prior_contributions_follow_the_priors() {
