@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::Result;
 use crate::data::{InputData, Media, Series, mean};
 use crate::holdout::{Holdout, by_period};
-use crate::prior::Prior;
+use crate::prior::{Prior, ln_normal_tail};
 use crate::sample::ChainDraws;
 use crate::transform::{
     Decay, KnotWeight, Knots, adstock, adstock_back, decay_weights, dot, hill_all, hill_back, sum,
@@ -100,6 +100,9 @@ pub struct ModelSpec {
     pub changepoints: BTreeMap<String, Vec<String>>,
     /// Of the channels with changepoints, also in a national model.
     pub changepoint_effects: MediaEffects,
+    /// Rules out that the baseline is negative in total. It may still be in some geos or on some
+    /// dates. `priors.knot_values` must be one normal distribution around 0.
+    pub positive_total_baseline: bool,
     /// KPI data to leave out of the fit, to see how well the model predicts it.
     pub holdout: Option<Holdout>,
 }
@@ -125,6 +128,7 @@ impl Default for ModelSpec {
             roi_calibration: vec![],
             changepoints: BTreeMap::new(),
             changepoint_effects: MediaEffects::LogNormal,
+            positive_total_baseline: false,
             holdout: None,
         }
     }
@@ -300,6 +304,7 @@ pub struct Model {
     outcome_scale: Vec<f64>,
     /// Incremental outcome per unit of ROI, marginal ROI or contribution, by channel.
     effect_unit: Vec<f64>,
+    baseline_limit: Option<BaselineLimit>,
     /// Prior of every parameter element, by position.
     priors: Vec<Prior>,
     pub(crate) has_custom_roi_prior: bool,
@@ -307,6 +312,60 @@ pub struct Model {
     free: Vec<usize>,
     /// Block `i` is at `offsets[i]..offsets[i + 1]`.
     offsets: [usize; PARAMETERS.len() + 1],
+}
+
+/// Keeps the baseline positive in total. In the total, the knots only count by how far they are in
+/// one direction. As in Meridian, the knots are rotated so that this is the first of them, whose
+/// prior is cut off where the total would be 0.
+#[derive(Debug, Clone)]
+struct BaselineLimit {
+    /// Of length 1.
+    direction: Vec<f64>,
+    /// How much the total rises per unit in the direction.
+    norm: f64,
+    /// Of the prior of all knots.
+    sd: f64,
+}
+
+impl BaselineLimit {
+    fn new(priors: &[Prior], knots: &[KnotWeight], outcome_scale: &[f64]) -> Result<Self> {
+        let Prior::Normal { mean: 0.0, sd } = priors[0] else {
+            return Err("for a positive total baseline, `knot_values` must be normal with mean 0".into());
+        };
+        if priors.iter().any(|p| *p != priors[0]) {
+            return Err("for a positive total baseline, `knot_values` must be the same for all knots".into());
+        }
+        let mut direction = vec![0.0; priors.len()];
+        for (scale, k) in outcome_scale.iter().zip(knots.iter().cycle()) {
+            direction[k.left] += k.left_weight * scale;
+            direction[k.right] += (1.0 - k.left_weight) * scale;
+        }
+        let norm = dot(&direction, &direction).sqrt();
+        if outcome_scale.iter().any(|x| *x < 0.0) || norm <= 0.0 || !norm.is_finite() {
+            return Err("a positive total baseline needs a KPI that varies, of positive value".into());
+        }
+        direction.iter_mut().for_each(|x| *x /= norm);
+        Ok(BaselineLimit { direction, norm, sd })
+    }
+
+    /// Turns knots to rotated ones, and back: a reflection that swaps the direction and the first
+    /// axis.
+    fn rotate(&self, x: &mut [f64]) {
+        let mut normal = self.direction.clone();
+        normal[0] -= 1.0;
+        let squares = dot(&normal, &normal);
+        if squares > 0.0 {
+            let scale = -2.0 * dot(&normal, x) / squares;
+            add_scaled(x, scale, &normal);
+        }
+    }
+
+    /// Of the first rotated knot.
+    fn prior(&self, low: f64) -> Prior {
+        // The upper end is as in Meridian: as good as none.
+        let margin = 50.0 * self.sd;
+        Prior::TruncatedNormal { mean: 0.0, sd: self.sd, low, high: (low + margin).max(margin) }
+    }
 }
 
 impl Model {
@@ -569,6 +628,8 @@ impl Model {
             offsets[i + 1] = priors.len();
         }
         let free = (0..priors.len()).filter(|&i| !matches!(priors[i], Prior::Fixed(_))).collect();
+        let limit = || BaselineLimit::new(&priors[..n_knots], &knots, &outcome_scale);
+        let baseline_limit = spec.positive_total_baseline.then(limit).transpose()?;
 
         Ok(Model {
             data: data.clone(),
@@ -596,6 +657,7 @@ impl Model {
             kpi_sd,
             outcome_scale,
             effect_unit,
+            baseline_limit,
             priors,
             has_custom_roi_prior,
             free,
@@ -643,14 +705,45 @@ impl Model {
         for (&i, &q) in self.free.iter().zip(q) {
             theta[i] = self.priors[i].constrain(q).0;
         }
+        self.place_knots(&mut theta, |_, q, low| low + q.exp());
         theta
+    }
+
+    /// With a limit on the baseline, takes the knots in `theta` for rotated ones, and rotates them
+    /// back. `first` gives the first one, from what is in its place and its lowest value.
+    fn place_knots(&self, theta: &mut [f64], first: impl FnOnce(&BaselineLimit, f64, f64) -> f64) {
+        let Some(limit) = &self.baseline_limit else { return };
+        let mut rotated = theta[self.block(KNOTS)].to_vec();
+        theta[self.block(KNOTS)].fill(0.0);
+        rotated[0] = first(limit, rotated[0], -self.total_baseline(theta) / limit.norm);
+        limit.rotate(&mut rotated);
+        theta[self.block(KNOTS)].copy_from_slice(&rotated);
+    }
+
+    /// The outcome without media, and with all treatments at their baseline.
+    fn total_baseline(&self, theta: &[f64]) -> f64 {
+        let center = self.kpi_mean / self.kpi_sd;
+        let expected = self.expected_without_media(theta, true);
+        expected.iter().zip(&self.outcome_scale).map(|(y, scale)| scale * (y + center)).sum()
+    }
+
+    /// The derivative of [`Self::total_baseline`] in all parameters but the knots.
+    fn total_baseline_backward(&self, theta: &[f64]) -> Vec<f64> {
+        let mut grad = vec![0.0; theta.len()];
+        self.without_media_backward(theta, &self.outcome_scale, true, &mut grad);
+        grad[self.block(KNOTS)].fill(0.0);
+        grad
     }
 
     /// Parameter vectors drawn from the priors.
     pub fn sample_prior(&self, n_draws: usize, seed: u64) -> ChainDraws {
         let mut rng = StdRng::seed_from_u64(seed);
-        let draws = (0..n_draws).map(|_| self.priors.iter().map(|p| p.sample(&mut rng)).collect()).collect();
-        ChainDraws { draws, n_divergent: 0 }
+        let mut draw = || {
+            let mut theta: Vec<f64> = self.priors.iter().map(|p| p.sample(&mut rng)).collect();
+            self.place_knots(&mut theta, |limit, _, low| limit.prior(low).sample(&mut rng));
+            theta
+        };
+        ChainDraws { draws: (0..n_draws).map(|_| draw()).collect(), n_divergent: 0 }
     }
 
     /// Log posterior density of the unbounded vector `q`, up to a constant.
@@ -659,6 +752,16 @@ impl Model {
         let theta = self.constrain(q);
         let mut d_theta = vec![0.0; theta.len()];
         let mut lp = self.log_posterior(&theta, &mut d_theta);
+        if let Some(limit) = &self.baseline_limit {
+            // The first of `q` are the rotated knots, as knots are never fixed here.
+            let mut d_rotated = d_theta[self.block(KNOTS)].to_vec();
+            limit.rotate(&mut d_rotated);
+            // The other parameters move the lowest value of the first one.
+            add_scaled(&mut d_theta, -d_rotated[0] / limit.norm, &self.total_baseline_backward(&theta));
+            d_rotated[0] = d_rotated[0] * q[0].exp() + 1.0;
+            d_theta[self.block(KNOTS)].copy_from_slice(&d_rotated);
+            lp += q[0];
+        }
         for ((&i, &q), g) in self.free.iter().zip(q).zip(grad) {
             let (_, dx, ln_dx, d_ln_dx) = self.priors[i].constrain(q);
             lp += ln_dx;
@@ -677,6 +780,14 @@ impl Model {
             let (l, d) = prior.log_density(*x);
             lp += l;
             *g = d;
+        }
+        if let Some(limit) = &self.baseline_limit {
+            // What the limit leaves of the prior depends on the other parameters.
+            let above = self.total_baseline(theta) / limit.norm;
+            let low = dot(&limit.direction, &theta[self.block(KNOTS)]) - above;
+            let (ln_left, hazard) = ln_normal_tail(low / limit.sd);
+            lp -= ln_left;
+            add_scaled(grad, -hazard / (limit.sd * limit.norm), &self.total_baseline_backward(theta));
         }
 
         // Forward pass: the expected KPI.
@@ -710,6 +821,17 @@ impl Model {
         }
 
         // Backward pass.
+        self.without_media_backward(theta, &d, false, grad);
+        for (m, c) in channels.iter().enumerate() {
+            self.channel_backward(m, theta, c, &d, grad);
+        }
+        lp
+    }
+
+    /// Adds the part of [`Self::expected_without_media`] to the gradient, given the derivative `d`
+    /// in it.
+    fn without_media_backward(&self, theta: &[f64], d: &[f64], at_baseline: bool, grad: &mut [f64]) {
+        let (n_geos, n_times) = (self.n_geos, self.n_times);
         let mut d_mu = vec![0.0; n_times];
         for g in 0..n_geos {
             let d_g = &d[g * n_times..][..n_times];
@@ -734,7 +856,14 @@ impl Model {
         for (n, treatment) in self.treatments.iter().enumerate() {
             let xi = theta[self.offsets[TREATMENT_XI] + n];
             let d_gamma: Vec<f64> = (0..n_geos)
-                .map(|g| dot(&d[g * n_times..][..n_times], &treatment.values[g * n_times..]))
+                .map(|g| {
+                    let d_g = &d[g * n_times..][..n_times];
+                    if at_baseline {
+                        sum(d_g) * treatment.baseline
+                    } else {
+                        dot(d_g, &treatment.values[g * n_times..])
+                    }
+                })
                 .collect();
             let total: f64 = d_gamma.iter().sum();
             // Only a contribution makes the mean depend on the rest.
@@ -753,10 +882,6 @@ impl Model {
                 grad[dev] += d_effect * xi;
             }
         }
-        for (m, c) in channels.iter().enumerate() {
-            self.channel_backward(m, theta, c, &d, grad);
-        }
-        lp
     }
 
     /// The scaled KPI from the intercepts, controls and non-media treatments, `[geo][time]`.

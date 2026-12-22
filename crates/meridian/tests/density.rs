@@ -154,6 +154,10 @@ fn case(name: &str) -> Model {
                 changepoints(&[("Channel0", &["2022-06-27"]), ("Channel2", &["2022-01-03", "2023-01-02"])]);
             spec.paid_prior_types = vec![PriorType::Mroi];
         }
+        "positive_baseline" => {
+            spec.positive_total_baseline = true;
+            return Model::new(&load_treatments(true, 5, 1), &spec).unwrap();
+        }
         _ => panic!("unknown case {name}"),
     }
     Model::new(&load(data.0, data.1, data.2), &spec).unwrap()
@@ -303,6 +307,7 @@ fn unbounded_gradient_matches_finite_differences() {
         "coefficient",
         "changepoints",
         "normal_changepoints",
+        "positive_baseline",
     ] {
         let model = case(name);
         let q: Vec<f64> = (0..model.dim()).map(|i| (i as f64 * 0.7).sin() * 0.5).collect();

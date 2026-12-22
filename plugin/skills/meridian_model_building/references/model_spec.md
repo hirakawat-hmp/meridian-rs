@@ -35,6 +35,7 @@ default, so give only what differs.
 | `unique_sigma_for_each_geo` | false | If the noise differs much between geos. |
 | `roi_calibration` | none: all dates | If what is known about the ROI, such as from an experiment, is about some dates only. Below. |
 | `changepoints` | none | If the effect of a paid channel changed on a known date, such as with a new creative or agency. Below. |
+| `positive_total_baseline` | false | If the `baseline` check fails after the controls and priors are right. It rules out a negative baseline in total, so that check then says nothing. Needs the default kind of prior on `knot_values`. |
 | `holdout` | none | To see how well the model predicts data it was not fitted to. Below. |
 | `priors` | Meridian's | Below. |
 | `paid_prior_types` | `["roi"]` | What the prior of a paid channel is about, if not the ROI. Below. |
