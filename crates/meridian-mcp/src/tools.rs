@@ -1,7 +1,7 @@
 //! The tools that Claude sees.
 
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use meridian::analysis::{Analyzer, Scope};
 use meridian::data::{Columns, InputData};
@@ -225,11 +225,21 @@ impl Server {
     }
 
     #[tool(
-        description = "Progress of a run and, once it has succeeded, its model_id and a summary",
+        description = "Progress of a run and, once it has succeeded, its model_id and a summary. Waits up to 30 seconds for the run to end, so call it again right away if it has not",
         annotations(read_only_hint = true)
     )]
     fn get_run(&self, Parameters(args): Parameters<RunId>) -> CallToolResult {
-        answer(|store| run_status(store, &args.run_id))
+        answer(|store| {
+            let started = Instant::now();
+            loop {
+                let run = run_status(store, &args.run_id)?;
+                let active = matches!(run["status"].as_str(), Some("starting" | "running"));
+                if !active || started.elapsed() > Duration::from_secs(30) {
+                    return Ok(run);
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        })
     }
 
     #[tool(description = "Stops a run that has not finished. Nothing of it is kept")]
