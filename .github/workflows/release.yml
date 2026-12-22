@@ -1,0 +1,57 @@
+name: リリース
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked -p meridian-mcp --target aarch64-apple-darwin --target x86_64-apple-darwin
+      # A .mcpb tells systems apart, but not processors.
+      - run: lipo -create -output meridian-mcp target/{aarch64,x86_64}-apple-darwin/release/meridian-mcp
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mac
+          path: meridian-mcp
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked -p meridian-mcp
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: target/release/meridian-mcp.exe
+          if-no-files-found: error
+
+  release:
+    needs: [mac, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: binaries
+          merge-multiple: true
+      - run: plugin/package.sh binaries
+      - name: タグとCargo.tomlのバージョンが同じか確かめる
+        run: test "v$(unzip -p target/dist/meridian-mcp.mcpb manifest.json | jq -r .version)" = "$GITHUB_REF_NAME"
+      - run: gh release create "$GITHUB_REF_NAME" --verify-tag target/dist/meridian-mcp-plugin.zip target/dist/meridian-mcp.mcpb
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -21,13 +21,21 @@ claude mcp add meridian -e MERIDIAN_DATA_DIR=<CSVのあるフォルダ> -- "$PWD
 - 管理画面にログインはない。同じPCのほかのプログラムや利用者からは開ける
 - Windowsでは未確認
 
-## スキル
+## プラグイン
 
-`plugin/` は、本家のスキル4つをこのMCPのツールに合わせて直したClaude Codeのプラグインです(変更点は [UPSTREAM.md](UPSTREAM.md))。MCPサーバーはまだ含まないので、上の手順で別に登録します。
+本家のスキル4つをこのMCPのツールに合わせて直したもの(変更点は [UPSTREAM.md](UPSTREAM.md))と、MCPサーバーを1つのファイルにまとめます。
 
 ```sh
-claude --plugin-dir plugin
+cargo build --release
+plugin/package.sh target/release
+claude --plugin-dir target/dist/meridian-mcp-plugin.zip
 ```
+
+- `target/dist/meridian-mcp-plugin.zip`: Claude Code用。スキルとMCPサーバーの両方が入る。上の `claude mcp add` は不要
+- `target/dist/meridian-mcp.mcpb`: Claude Desktopのチャット用。MCPサーバーだけが入る。未確認
+- 手元で作ると、そのPCのOSとCPU用になる。`package.sh` に渡すフォルダに `meridian-mcp` と `meridian-mcp.exe` の両方を置くと、1つでMacとWindowsの両方に対応する
+- `v` で始まるタグをプッシュすると、GitHub ActionsがMac(Apple SiliconとIntel)とWindowsのビルドをまとめてReleasesに載せる(`release.yml`)。まだ一度も動かしていない
+- 署名はない。ほかのPCでは、OSに止められるおそれがある
 
 ## 学習エンジン(段階2: フルファネルまで)
 

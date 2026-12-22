@@ -1,6 +1,5 @@
 {
   "name": "meridian-mcp",
-  "version": "0.1.0",
   "description": "PCの中だけで動くマーケティング・ミックス・モデリング。Google Meridianを元にした非公式の実装で、Googleの公式版ではありません。",
   "license": "Apache-2.0"
 }

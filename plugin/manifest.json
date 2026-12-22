@@ -1,0 +1,29 @@
+{
+  "manifest_version": "0.3",
+  "name": "meridian-mcp",
+  "display_name": "Meridian MCP",
+  "version": "0.0.0",
+  "description": "PCの中だけで動くマーケティング・ミックス・モデリング。Google Meridianを元にした非公式の実装で、Googleの公式版ではありません。",
+  "author": { "name": "hirakawat-hmp" },
+  "license": "Apache-2.0",
+  "server": {
+    "type": "binary",
+    "entry_point": "server/meridian-mcp",
+    "mcp_config": {
+      "command": "${__dirname}/server/meridian-mcp",
+      "args": [],
+      "env": { "MERIDIAN_DATA_DIR": "${user_config.data_dir}" },
+      "platform_overrides": {
+        "win32": { "command": "${__dirname}/server/meridian-mcp.exe" }
+      }
+    }
+  },
+  "user_config": {
+    "data_dir": {
+      "type": "directory",
+      "title": "CSVのあるフォルダ",
+      "description": "このフォルダのCSVを読めるようにします。空欄でも、管理画面にドラッグしたCSVは読めます。",
+      "required": false
+    }
+  }
+}
