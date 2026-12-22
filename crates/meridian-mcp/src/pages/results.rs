@@ -653,7 +653,7 @@ fn check_row(c: &Check, has_holdout: bool, w: &Words) -> Vec<String> {
         let bad: Vec<&str> =
             c.channels.iter().filter(|c| c.status != "pass").map(|c| c.channel.as_str()).collect();
         if bad.is_empty() {
-            "全チャネルで基準内".into()
+            "基準外のチャネルはない".into()
         } else {
             format!("基準外：{}", w.who(bad))
         }
@@ -784,8 +784,9 @@ fn contributions(c: &Channels, w: &Words) -> Page {
         (format!("施策 {treated:.0}%"), treated_at, width[2]),
         (format!("広告 {:.0}%", ads.mean), cut_at, width[3]),
     ];
-    let mut above_until = 0.0;
-    for (i, (label, x, room)) in names.into_iter().enumerate() {
+    // From the right, where the small parts are, so that none is pushed off the page.
+    let mut above_from = RIGHT;
+    for (i, (label, x, room)) in names.into_iter().enumerate().rev() {
         if parts[i] == 0.0 {
             continue;
         }
@@ -794,8 +795,8 @@ fn contributions(c: &Channels, w: &Words) -> Page {
         if wide + 24.0 <= room {
             page.add(text(x + 12.0, 206.0, room - 12.0, label).size(16.0).bold().color(color));
         } else {
-            let x = x.min(RIGHT - wide - 4.0).max(above_until);
-            above_until = x + wide + 16.0;
+            let x = x.min(above_from - wide - 4.0);
+            above_from = x - 12.0;
             page.add(text(x, 146.0, wide + 4.0, label).size(16.0).bold());
         }
     }
@@ -1533,8 +1534,22 @@ fn settings(d: &Data, w: &Words, out: &mut Vec<Page>) {
         _ if model["adstock_decay"][0] == "binomial" => "二項で減衰",
         _ => "等比で減衰",
     };
+    let roi_default = if w.revenue {
+        "既定の対数正規（0.2、0.9）"
+    } else {
+        "既定（KPIに合わせて計算）"
+    };
+    // Models from before there were types have none.
+    let types = model["paid_prior_types"].as_array().map_or(&[][..], Vec::as_slice);
+    let (name, field, default) = match types.first().and_then(Value::as_str) {
+        _ if types.iter().any(|t| *t != types[0]) => ("広告の事前分布", "", "種類をチャネルごとに指定"),
+        Some("mroi") => ("限界ROIの事前分布", "mroi_m", "既定の対数正規（0、0.5）"),
+        Some("contribution") => ("寄与度の事前分布", "contribution_m", ""),
+        Some("coefficient") => ("係数の事前分布", "beta_m", ""),
+        _ => ("ROIの事前分布", "roi_m", roi_default),
+    };
     let mut rows = vec![
-        vec!["ROIの事前分布".into(), prior(&model["priors"]["roi_m"], w.revenue)],
+        vec![name.into(), prior(&model["priors"][field], default)],
         vec!["効果が続く期間".into(), format!("最長{}{}（{decay}）", model["max_lag"], w.every())],
         vec!["時間の区切り".into(), knots],
         vec![
@@ -1587,7 +1602,7 @@ fn settings(d: &Data, w: &Words, out: &mut Vec<Page>) {
     }
 }
 
-fn prior(value: &Value, revenue: bool) -> String {
+fn prior(value: &Value, default: &str) -> String {
     let one = |p: &Value| {
         let (name, of) = p.as_object().and_then(|o| o.iter().next())?;
         let name = match name.as_str() {
@@ -1608,8 +1623,7 @@ fn prior(value: &Value, revenue: bool) -> String {
         Some(format!("{name}（{}）", numbers.join("、")))
     };
     match value.as_array().map(Vec::as_slice) {
-        None | Some([]) if revenue => "既定の対数正規（0.2、0.9）".into(),
-        None | Some([]) => "既定（KPIに合わせて計算）".into(),
+        None | Some([]) => default.into(),
         Some([p]) => one(p).unwrap_or_else(|| "–".into()),
         Some(_) => "チャネルごとに指定".into(),
     }
@@ -1618,6 +1632,8 @@ fn prior(value: &Value, revenue: bool) -> String {
 #[cfg(test)]
 #[allow(clippy::single_range_in_vec_init)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]
@@ -1628,5 +1644,34 @@ mod tests {
         // The last reaches the first, though its neighbor does not.
         assert_eq!(ties(&[stat(9.0, 11.0), stat(7.0, 8.0), stat(2.0, 10.0)]), vec![0..3]);
         assert_eq!(ties(&[stat(5.0, 6.0), stat(3.0, 4.0)]), []);
+    }
+
+    /// Small parts at the right edge have their names side by side above them.
+    #[test]
+    fn small_contributions_stay_on_the_page() {
+        let columns = json!({ "time": "t", "kpi": "k", "kpi_type": "non_revenue", "channels": [] });
+        let w = Words {
+            currency: String::new(),
+            names: Default::default(),
+            columns: serde_json::from_value(columns).unwrap(),
+            revenue: false,
+            geos: 1,
+            dates: vec![],
+        };
+        let stat = |mean: f64| json!({ "mean": mean, "ci_low": mean, "ci_high": mean });
+        let part = |share: f64| json!({ "channel": "a", "incremental_outcome": stat(share), "pct_of_contribution": stat(share) });
+        for [organic, treated, ads] in [[0.0, 2.0, 6.0], [1.0, 1.0, 1.0], [30.0, 0.5, 0.5]] {
+            let mut paid = part(ads);
+            for (key, value) in
+                [("spend", json!(1)), ("pct_of_spend", json!(100)), ("roi", stat(1.0)), ("cpik", stat(1.0))]
+            {
+                paid[key] = value;
+            }
+            let channels = json!({
+                "paid": [paid, paid], "organic": [part(organic)], "treatments": [part(treated)],
+                "baseline": { "pct_of_contribution": stat(100.0 - organic - treated - ads) },
+            });
+            crate::slide::check(&[contributions(&serde_json::from_value(channels).unwrap(), &w)]);
+        }
     }
 }

@@ -3,7 +3,7 @@
 use meridian::analysis::{Analyzer, OrganicMetrics, PaidMetrics, Scenario, Scope, Stat};
 use meridian::health::{Check, Status, review};
 use meridian::holdout::{HeldOutPeriod, Holdout};
-use meridian::model::{MediaEffects, Model, ModelSpec};
+use meridian::model::{MediaEffects, Model, ModelSpec, PriorType};
 use meridian::optimize::{Goal, Options, optimize};
 use meridian::prior::Prior;
 use meridian::sample::ChainDraws;
@@ -278,6 +278,20 @@ fn holdout_matches_meridian() {
     let expected = &reference()["holdout"];
     let spec = ModelSpec { knots: Knots::Count(10), holdout: Some(holdout()), ..Default::default() };
     let model = Model::new(&load(true, true, 0), &spec).unwrap();
+    let draws = chains(&model, &expected["draws"][0]);
+    check_health(&Analyzer::new(&model, &draws).unwrap(), &expected["health"]);
+}
+
+/// Only the channels with an ROI prior have ROI checks.
+#[test]
+fn health_with_other_priors_matches_meridian() {
+    let expected = &reference()["prior_types"];
+    let (roi, mroi) = (PriorType::Roi, PriorType::Mroi);
+    let types = vec![roi, roi, roi, mroi];
+    let mut spec = ModelSpec { knots: Knots::Count(10), paid_prior_types: types, ..Default::default() };
+    let prior = |mu| Prior::LogNormal { mu, sigma: 0.3 };
+    spec.priors.roi_m = Some([-3.0, 0.2, 3.0, 0.2].map(prior).into());
+    let model = Model::new(&load_frequency(false), &spec).unwrap();
     let draws = chains(&model, &expected["draws"][0]);
     check_health(&Analyzer::new(&model, &draws).unwrap(), &expected["health"]);
 }

@@ -57,9 +57,10 @@ def draws(mmm):
     effects.append(("om", "gom", "contribution_om"))
   if ctx.n_rf_channels:
     effects.append(("rf", "grf", "roi_rf"))
+  names = density.effect_names(ctx.model_spec)
   for kind, geo_kind, effect in effects:
     out |= {f"{k}_{kind}": p[f"{k}_{kind}"] for k in ["alpha", "ec", "slope", "eta"]}
-    out[effect] = p[effect]
+    out[effect] = p[names[effect]]
     beta = p[f"beta_{geo_kind}"] if normal else np.log(p[f"beta_{geo_kind}"])
     out[f"beta_{geo_kind}_dev"] = (beta - p[f"beta_{kind}"][:, :, None]) / p[f"eta_{kind}"][:, :, None]
   if ctx.n_controls:
@@ -219,6 +220,7 @@ if __name__ == "__main__":
   frequency = fit(density.load_frequency(organic=False), spec.ModelSpec(knots=10), seed=4)
   frequency_analyzer = analyzer.Analyzer(meridian=frequency)
   holdout = fit(density.load_data(geo=True), spec.ModelSpec(knots=10, holdout=density.HOLDOUT), seed=6)
+  prior_types = fit(density.load_frequency(organic=False), spec.ModelSpec(knots=10, rf_prior_type="mroi"), seed=7)
   out = {
       "frequency": {
           "draws": [draws(frequency)],
@@ -247,5 +249,9 @@ if __name__ == "__main__":
                     selected_times=times),
       },
       "holdout": {"draws": [draws(holdout)], "health": health(holdout)},
+      "prior_types": {
+          "draws": [draws(prior_types)],
+          "health": health(prior_types, backend.tfd.LogNormal(np.array([-3.0, 0.2, 3.0]), np.float64(0.3))),
+      },
   }
   (density.DATA / "analysis.json").write_text(json.dumps(out).replace("NaN", "null"))

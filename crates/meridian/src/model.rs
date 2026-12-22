@@ -38,6 +38,20 @@ pub enum TreatmentBaseline {
     Value(f64),
 }
 
+/// What the prior on the effect of a channel or non-media treatment is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PriorType {
+    /// `roi_m`. Only for paid channels.
+    Roi,
+    /// The ROI of 1% more media, `mroi_m`. Only for paid channels.
+    Mroi,
+    /// The share of the total outcome: `contribution_m`, `contribution_om` or `contribution_n`.
+    Contribution,
+    /// The mean coefficient: `beta_m`, `beta_om` or `gamma_n`.
+    Coefficient,
+}
+
 /// Dates that the ROI prior of some channels is about, such as those of an experiment.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -74,6 +88,11 @@ pub struct ModelSpec {
     pub population_scaled_treatments: Vec<String>,
     /// By non-media treatment. `min` for those left out.
     pub treatment_baselines: BTreeMap<String, TreatmentBaseline>,
+    /// One for all paid channels, or one per channel. So are those of organic channels and
+    /// non-media treatments, which are `contribution` or `coefficient`.
+    pub paid_prior_types: Vec<PriorType>,
+    pub organic_prior_types: Vec<PriorType>,
+    pub treatment_prior_types: Vec<PriorType>,
     /// `priors.roi_m` is the ROI of the media and spend on these dates alone. For channels that
     /// no period is for, it is that of all dates.
     pub roi_calibration: Vec<CalibrationPeriod>,
@@ -96,6 +115,9 @@ impl Default for ModelSpec {
             population_scaled_controls: vec![],
             population_scaled_treatments: vec![],
             treatment_baselines: BTreeMap::new(),
+            paid_prior_types: vec![PriorType::Roi],
+            organic_prior_types: vec![PriorType::Contribution],
+            treatment_prior_types: vec![PriorType::Contribution],
             roi_calibration: vec![],
             holdout: None,
         }
@@ -118,16 +140,25 @@ pub struct Priors {
     /// `None` is `LogNormal(0.2, 0.9)`. If revenue per KPI is unknown, it is
     /// instead a prior under which all media drive 40% ± 20% of the KPI.
     pub roi_m: Option<Vec<Prior>>,
+    /// `None` is `LogNormal(0, 0.5)`, which needs revenue per KPI.
+    pub mroi_m: Option<Vec<Prior>>,
+    /// Share of the total outcome that each paid channel drives.
+    pub contribution_m: Vec<Prior>,
+    /// Mean over geos of the coefficient, or of its logarithm if the effects are log-normal.
+    pub beta_m: Vec<Prior>,
     pub alpha_om: Vec<Prior>,
     pub ec_om: Option<Vec<Prior>>,
     pub slope_om: Option<Vec<Prior>>,
     pub eta_om: Vec<Prior>,
     /// Share of the total outcome that each organic channel drives.
     pub contribution_om: Vec<Prior>,
+    pub beta_om: Vec<Prior>,
     pub gamma_c: Vec<Prior>,
     pub xi_c: Vec<Prior>,
     /// Share of the total outcome that each non-media treatment drives. May be negative.
     pub contribution_n: Vec<Prior>,
+    /// Mean over geos of the coefficient of each standardized non-media treatment.
+    pub gamma_n: Vec<Prior>,
     pub xi_n: Vec<Prior>,
 }
 
@@ -135,6 +166,8 @@ impl Default for Priors {
     fn default() -> Self {
         let alpha = vec![Prior::Uniform { low: 0.0, high: 1.0 }];
         let eta = vec![Prior::HalfNormal { sd: 1.0 }];
+        let contribution = vec![Prior::Beta { a: 1.0, b: 99.0 }];
+        let beta = vec![Prior::HalfNormal { sd: 5.0 }];
         Priors {
             knot_values: vec![Prior::Normal { mean: 0.0, sd: 5.0 }],
             tau_g_excl_baseline: vec![Prior::Normal { mean: 0.0, sd: 5.0 }],
@@ -144,20 +177,27 @@ impl Default for Priors {
             slope_m: None,
             eta_m: eta.clone(),
             roi_m: None,
+            mroi_m: None,
+            contribution_m: contribution.clone(),
+            beta_m: beta.clone(),
             alpha_om: alpha,
             ec_om: None,
             slope_om: None,
             eta_om: eta,
-            contribution_om: vec![Prior::Beta { a: 1.0, b: 99.0 }],
+            contribution_om: contribution,
+            beta_om: beta,
             gamma_c: vec![Prior::Normal { mean: 0.0, sd: 5.0 }],
             xi_c: vec![Prior::HalfNormal { sd: 5.0 }],
             contribution_n: vec![Prior::TruncatedNormal { mean: 0.0, sd: 0.1, low: -1.0, high: 1.0 }],
+            gamma_n: vec![Prior::Normal { mean: 0.0, sd: 5.0 }],
             xi_n: vec![Prior::HalfNormal { sd: 5.0 }],
         }
     }
 }
 
 const DEFAULT_ROI: Prior = Prior::LogNormal { mu: 0.2, sigma: 0.9 };
+/// A marginal ROI prior is about this much more media, as in Meridian.
+const MROI_FACTOR: f64 = 1.01;
 
 // Parameter blocks, by their position in `PARAMETERS`. A block of a paid channel
 // parameter is followed by that of the organic channels, so channel `m`, counting
@@ -169,7 +209,7 @@ const ALPHA: usize = 3;
 const EC: usize = 5;
 const SLOPE: usize = 7;
 const ETA: usize = 9;
-/// ROI of a paid channel, contribution of an organic one.
+/// What the prior type of each channel is about.
 const EFFECT: usize = 11;
 const GAMMA: usize = 13;
 const XI: usize = 14;
@@ -181,6 +221,8 @@ const TREATMENT_DEV: usize = 20;
 
 /// Names as in Meridian. `beta_gm_dev` and `beta_gom_dev` are `[channel][geo]`
 /// and `gamma_gc_dev` is `[control][geo]`, as is `gamma_gn_dev` by treatment.
+/// `roi_m`, `contribution_om` and `contribution_n` hold what the [`PriorType`] of
+/// each channel or treatment is about, whatever it is.
 pub const PARAMETERS: [&str; 21] = [
     "knot_values",
     "tau_g_excl_baseline",
@@ -221,8 +263,10 @@ pub struct Model {
     saturates: Vec<bool>,
     /// `[channel]`, each `[geo][media_time]`. Paid channels come first.
     pub(crate) media: Vec<Vec<f64>>,
-    /// The same with 0 on the dates that the ROI prior is about. `None` if that is all dates.
-    uncalibrated_media: Vec<Option<Vec<f64>>>,
+    /// By channel, then by non-media treatment.
+    prior_types: Vec<PriorType>,
+    /// The media that the prior compares `media` with. `None` is no media.
+    prior_media: Vec<Option<Vec<f64>>>,
     /// Media per capita of each channel is divided by this.
     pub(crate) media_scale: Vec<f64>,
     /// `[control]`, each `[geo][time]`
@@ -237,7 +281,7 @@ pub struct Model {
     pub(crate) kpi_sd: f64,
     /// Outcome per unit of the scaled KPI, `[geo][time]`.
     outcome_scale: Vec<f64>,
-    /// Incremental outcome per unit of ROI or contribution, by channel.
+    /// Incremental outcome per unit of ROI, marginal ROI or contribution, by channel.
     effect_unit: Vec<f64>,
     /// Prior of every parameter element, by position.
     priors: Vec<Prior>,
@@ -275,6 +319,17 @@ impl Model {
             n => return Err(format!("{n} adstock decay functions for {n_channels} channels").into()),
         };
 
+        let mut prior_types = vec![];
+        for (what, types, n) in [
+            ("paid_prior_types", &spec.paid_prior_types, n_paid),
+            ("organic_prior_types", &spec.organic_prior_types, n_organic),
+            ("treatment_prior_types", &spec.treatment_prior_types, data.non_media_treatments.len()),
+        ] {
+            if types.len() != 1 && types.len() != n {
+                return Err(format!("{} in `{what}`, expected 1 or {n}", types.len()).into());
+            }
+            prior_types.extend(types.iter().cycle().take(n));
+        }
         let calibrated = calibrated_dates(data, &spec.roi_calibration)?;
         let spend: Vec<f64> = data.channels.iter().map(|c| c.spend.iter().sum()).collect();
         let calibrated_spend = |m: usize, dates: &Vec<bool>| -> f64 {
@@ -302,9 +357,11 @@ impl Model {
                 )
                 .into());
             }
-            if let Some(Some(dates)) = calibrated.get(m)
-                && (effect_unit[m] == 0.0 || !active.any(|(i, _)| dates[i % n_media_times]))
-            {
+            let Some(Some(dates)) = calibrated.get(m) else { continue };
+            if prior_types[m] != PriorType::Roi {
+                return Err(format!("`{name}` has an ROI calibration, but no ROI prior").into());
+            }
+            if effect_unit[m] == 0.0 || !active.any(|(i, _)| dates[i % n_media_times]) {
                 return Err(format!(
                     "`{name}` has no media or no spend on the dates of its ROI calibration, so it has no ROI there"
                 )
@@ -320,11 +377,14 @@ impl Model {
 
         let (media, media_scale): (Vec<Vec<f64>>, Vec<f64>) =
             data.media().map(|m| scale_media(data, m.units)).unzip();
-        let without = |(m, media): (usize, &Vec<f64>)| {
+        let compared = |(m, media): (usize, &Vec<f64>)| {
+            if prior_types[m] == PriorType::Mroi {
+                return Some(media.iter().map(|x| x * MROI_FACTOR).collect());
+            }
             let dates = calibrated.get(m)?.as_ref()?;
             Some(media.iter().zip(dates.iter().cycle()).map(|(x, d)| if *d { 0.0 } else { *x }).collect())
         };
-        let uncalibrated_media = media.iter().enumerate().map(without).collect();
+        let prior_media = media.iter().enumerate().map(compared).collect();
         let controls = scale_series(data, &data.controls, &spec.population_scaled_controls)?;
         let controls: Vec<Vec<f64>> = controls.into_iter().map(|(x, ..)| x).collect();
         let (kpi, kpi_mean, kpi_sd) = scale_kpi(data);
@@ -342,6 +402,14 @@ impl Model {
         };
         let treatments = scale_treatments(data, spec, &outcome_scale)?;
         effect_unit.resize(n_channels, total_outcome);
+        for (unit, prior_type) in effect_unit.iter_mut().zip(&prior_types) {
+            match prior_type {
+                PriorType::Roi => {}
+                // Negative, as is the outcome of the media less that of more media.
+                PriorType::Mroi => *unit *= 1.0 - MROI_FACTOR,
+                PriorType::Contribution | PriorType::Coefficient => *unit = total_outcome,
+            }
+        }
 
         let series = data.controls.iter().chain(&data.non_media_treatments).map(|c| c.name.as_str());
         let named = series.zip(controls.iter().chain(treatments.iter().map(|t| &t.values)));
@@ -351,8 +419,29 @@ impl Model {
 
         // Priors.
         let p = &spec.priors;
+        let (paid_types, other_types) = prior_types.split_at(n_paid);
+        let (organic_types, treatment_types) = other_types.split_at(n_organic);
+        let all_roi = paid_types.iter().all(|t| *t == PriorType::Roi);
+        for (name, given, prior_type) in
+            [("roi_m", &p.roi_m, PriorType::Roi), ("mroi_m", &p.mroi_m, PriorType::Mroi)]
+        {
+            let has_default = data.revenue_per_kpi.is_some() || all_roi;
+            if given.is_none() && !has_default && paid_types.contains(&prior_type) {
+                return Err(format!(
+                    "set the prior of `{name}`: without revenue per KPI, there is no default for it here"
+                )
+                .into());
+            }
+        }
+        use PriorType::{Coefficient, Contribution};
+        let default = Priors::default();
+        let has_custom_roi_prior = p.roi_m.as_ref().is_some_and(|roi| {
+            let mut by_channel = paid_types.iter().zip(roi.iter().cycle());
+            by_channel.any(|(t, prior)| *t == PriorType::Roi && *prior != DEFAULT_ROI)
+        });
         let default_roi = [default_roi_prior(data, &spend)];
         let roi = p.roi_m.as_deref().unwrap_or(&default_roi);
+        let mroi = p.mroi_m.as_deref().unwrap_or(&[Prior::LogNormal { mu: 0.0, sigma: 0.5 }]);
         let fixed_0 = [Prior::Fixed(0.0)];
         let deviation = if national { fixed_0 } else { [Prior::Normal { mean: 0.0, sd: 1.0 }] };
         let geo_only = |prior: &'_ [Prior]| if national { fixed_0.to_vec() } else { prior.to_vec() };
@@ -374,6 +463,47 @@ impl Model {
         // Without variation between geos, both kinds of effects are the same model.
         let normal_effects = national || spec.media_effects == MediaEffects::Normal;
         let effect_range = if normal_effects { any } else { positive };
+        let paid_effects = priors_by_type(
+            paid_types,
+            effect_range,
+            &[
+                (PriorType::Roi, "roi_m", roi, p.roi_m.is_some()),
+                (PriorType::Mroi, "mroi_m", mroi, p.mroi_m.is_some()),
+                (
+                    Contribution,
+                    "contribution_m",
+                    &p.contribution_m,
+                    p.contribution_m != default.contribution_m,
+                ),
+                (Coefficient, "beta_m", &p.beta_m, p.beta_m != default.beta_m),
+            ],
+        )?;
+        let organic_effects = priors_by_type(
+            organic_types,
+            effect_range,
+            &[
+                (
+                    Contribution,
+                    "contribution_om",
+                    &p.contribution_om,
+                    p.contribution_om != default.contribution_om,
+                ),
+                (Coefficient, "beta_om", &p.beta_om, p.beta_om != default.beta_om),
+            ],
+        )?;
+        let treatment_effects = priors_by_type(
+            treatment_types,
+            any,
+            &[
+                (
+                    Contribution,
+                    "contribution_n",
+                    &p.contribution_n,
+                    p.contribution_n != default.contribution_n,
+                ),
+                (Coefficient, "gamma_n", &p.gamma_n, p.gamma_n != default.gamma_n),
+            ],
+        )?;
         // In the order of `PARAMETERS`: priors, number of elements, allowed range.
         let blocks: [(Vec<Prior>, usize, (f64, f64)); PARAMETERS.len()] = [
             (p.knot_values.clone(), n_knots, any),
@@ -387,37 +517,22 @@ impl Model {
             (default_hill(&p.slope_om, slope, &organic), n_organic, positive),
             (geo_only(&p.eta_m), n_paid, positive),
             (geo_only(&p.eta_om), n_organic, positive),
-            (roi.to_vec(), n_paid, effect_range),
-            (p.contribution_om.clone(), n_organic, effect_range),
+            (paid_effects, n_paid, any),
+            (organic_effects, n_organic, any),
             (p.gamma_c.clone(), n_controls, any),
             (geo_only(&p.xi_c), n_controls, positive),
             (deviation.to_vec(), n_paid * n_geos, any),
             (deviation.to_vec(), n_organic * n_geos, any),
             (deviation.to_vec(), n_controls * n_geos, any),
-            (p.contribution_n.clone(), treatments.len(), any),
+            (treatment_effects, treatments.len(), any),
             (geo_only(&p.xi_n), treatments.len(), positive),
             (deviation.to_vec(), treatments.len() * n_geos, any),
         ];
         let mut priors = vec![];
         let mut offsets = [0; PARAMETERS.len() + 1];
-        for (i, (block, len, (low, high))) in blocks.into_iter().enumerate() {
-            let name = PARAMETERS[i];
-            if len > 0 && block.len() != 1 && block.len() != len {
-                return Err(format!("{} priors for `{name}`, expected 1 or {len}", block.len()).into());
-            }
-            for prior in &block {
-                let (a, b) = prior.support();
-                // Fixed at 0, these would be divisors.
-                let divisor =
-                    i == SIGMA || (EC..ETA).contains(&i) || ((EFFECT..GAMMA).contains(&i) && !normal_effects);
-                let zero = divisor && *prior == Prior::Fixed(0.0);
-                if !prior.is_valid() || a < low || b > high || zero {
-                    return Err(
-                        format!("the prior of `{name}` is invalid or outside its range: {prior:?}").into()
-                    );
-                }
-            }
-            priors.extend((0..len).map(|j| block[j % block.len()]));
+        for (i, (block, len, range)) in blocks.into_iter().enumerate() {
+            let divisor = i == SIGMA || (EC..ETA).contains(&i);
+            priors.extend(checked_priors(PARAMETERS[i], &block, len, range, divisor)?);
             offsets[i + 1] = priors.len();
         }
         let free = (0..priors.len()).filter(|&i| !matches!(priors[i], Prior::Fixed(_))).collect();
@@ -435,7 +550,8 @@ impl Model {
             decay,
             saturates,
             media,
-            uncalibrated_media,
+            prior_types,
+            prior_media,
             media_scale,
             controls,
             treatments,
@@ -447,7 +563,7 @@ impl Model {
             outcome_scale,
             effect_unit,
             priors,
-            has_custom_roi_prior: spec.priors.roi_m.iter().flatten().any(|p| *p != DEFAULT_ROI),
+            has_custom_roi_prior,
             free,
             offsets,
         })
@@ -476,9 +592,14 @@ impl Model {
         !matches!(self.priors[i], Prior::Fixed(_))
     }
 
-    /// Prior of the ROI of paid channel `m`.
-    pub(crate) fn roi_prior(&self, m: usize) -> Prior {
-        self.priors[self.offsets[EFFECT] + m]
+    /// Prior of the ROI of paid channel `m`, if that is what its prior is about.
+    pub(crate) fn roi_prior(&self, m: usize) -> Option<Prior> {
+        (self.prior_types[m] == PriorType::Roi).then(|| self.priors[self.offsets[EFFECT] + m])
+    }
+
+    /// Whether the prior of non-media treatment `n` is on its coefficient.
+    fn treatment_has_coefficient(&self, n: usize) -> bool {
+        self.prior_types[self.media.len() + n] == PriorType::Coefficient
     }
 
     /// Maps the sampler's unbounded vector to a full parameter vector.
@@ -585,8 +706,16 @@ impl Model {
             let d_gamma: Vec<f64> = (0..n_geos)
                 .map(|g| dot(&d[g * n_times..][..n_times], &treatment.values[g * n_times..]))
                 .collect();
-            let d_mean = d_gamma.iter().sum::<f64>() / treatment.unit_outcome.iter().sum::<f64>();
-            grad[self.offsets[TREATMENT] + n] += d_mean * self.total_outcome;
+            let total: f64 = d_gamma.iter().sum();
+            // Only a contribution makes the mean depend on the rest.
+            let d_mean = if self.treatment_has_coefficient(n) {
+                grad[self.offsets[TREATMENT] + n] += total;
+                0.0
+            } else {
+                let d_mean = total / treatment.unit_outcome.iter().sum::<f64>();
+                grad[self.offsets[TREATMENT] + n] += d_mean * self.total_outcome;
+                d_mean
+            };
             for (g, d_gamma) in d_gamma.iter().enumerate() {
                 let dev = self.offsets[TREATMENT_DEV] + n * n_geos + g;
                 let d_effect = d_gamma - d_mean * treatment.unit_outcome[g];
@@ -641,8 +770,12 @@ impl Model {
         let unit_outcome = &self.treatments[n].unit_outcome;
         let xi = theta[self.offsets[TREATMENT_XI] + n];
         let dev = &theta[self.offsets[TREATMENT_DEV] + n * self.n_geos..][..self.n_geos];
-        let outcome = theta[self.offsets[TREATMENT] + n] * self.total_outcome;
-        let mean = (outcome - xi * dot(unit_outcome, dev)) / unit_outcome.iter().sum::<f64>();
+        let effect = theta[self.offsets[TREATMENT] + n];
+        let mean = if self.treatment_has_coefficient(n) {
+            effect
+        } else {
+            (effect * self.total_outcome - xi * dot(unit_outcome, dev)) / unit_outcome.iter().sum::<f64>()
+        };
         dev.iter().map(|z| mean + xi * z).collect()
     }
 
@@ -722,20 +855,25 @@ impl Model {
         let at = |block: usize| theta[self.offsets[block] + m];
         let transform = |media: &Vec<f64>| self.transform(m, theta, media, self.frequency(m));
         let transformed = transform(&self.media[m]);
-        let uncalibrated = self.uncalibrated_media[m].as_ref().map(transform);
+        let eta = at(ETA);
+        let dev = &theta[self.offsets[BETA_DEV] + m * n_geos..][..n_geos];
+        if self.prior_types[m] == PriorType::Coefficient {
+            let effects = dev.iter().map(|z| at(EFFECT) + eta * z);
+            let beta = if self.normal_effects { effects.collect() } else { effects.map(f64::exp).collect() };
+            return ChannelPass { transformed, compared: None, unit_outcome: vec![], beta };
+        }
 
         // The ROI or contribution fixes the total incremental outcome, which sets the coefficients.
+        let compared = self.prior_media[m].as_ref().map(transform);
         let outcome = at(EFFECT) * self.effect_unit[m];
-        let dev = &theta[self.offsets[BETA_DEV] + m * n_geos..][..n_geos];
         let by_geo = |t: &Transformed| -> Vec<f64> {
             let geos = t.output.chunks(n_times).zip(self.outcome_scale.chunks(n_times));
             geos.map(|(x, scale)| dot(x, scale)).collect()
         };
         let mut unit_outcome = by_geo(&transformed);
-        if let Some(t) = &uncalibrated {
+        if let Some(t) = &compared {
             add_scaled(&mut unit_outcome, -1.0, &by_geo(t));
         }
-        let eta = at(ETA);
         let beta = if self.normal_effects {
             let mean = (outcome - eta * dot(&unit_outcome, dev)) / unit_outcome.iter().sum::<f64>();
             dev.iter().map(|z| mean + eta * z).collect()
@@ -744,7 +882,7 @@ impl Model {
             let scale = outcome / dot(&unit_outcome, &effects);
             effects.iter().map(|e| scale * e).collect()
         };
-        ChannelPass { transformed, uncalibrated, unit_outcome, beta }
+        ChannelPass { transformed, compared, unit_outcome, beta }
     }
 
     /// Adds the channel's part of the gradient, given the derivative `d` of the
@@ -759,7 +897,14 @@ impl Model {
 
         // Through the coefficients, to ROI, eta, the deviations and the unit outcomes.
         let mut d_unit = vec![0.0; n_geos];
-        if self.normal_effects {
+        if self.prior_types[m] == PriorType::Coefficient {
+            for (g, d_beta) in d_beta.iter().enumerate() {
+                let d_effect = if self.normal_effects { *d_beta } else { d_beta * c.beta[g] };
+                grad[self.offsets[EFFECT] + m] += d_effect;
+                grad[self.offsets[ETA] + m] += d_effect * dev[g];
+                grad[self.offsets[BETA_DEV] + m * n_geos + g] += d_effect * eta;
+            }
+        } else if self.normal_effects {
             let total: f64 = c.unit_outcome.iter().sum();
             let d_mean = d_beta.iter().sum::<f64>() / total;
             grad[self.offsets[EFFECT] + m] += d_mean * self.effect_unit[m];
@@ -792,7 +937,7 @@ impl Model {
             d_media.extend(d[t].iter().zip(scale).map(|(d, s)| d * beta + d_unit * s));
         }
         self.transform_backward(m, theta, &self.media[m], &c.transformed, d_media, grad);
-        if let (Some(media), Some(transformed)) = (&self.uncalibrated_media[m], &c.uncalibrated) {
+        if let (Some(media), Some(transformed)) = (&self.prior_media[m], &c.compared) {
             let scale = self.outcome_scale.chunks(n_times).zip(&d_unit);
             let d_media = scale.flat_map(|(scale, d_unit)| scale.iter().map(move |s| -d_unit * s)).collect();
             self.transform_backward(m, theta, media, transformed, d_media, grad);
@@ -877,10 +1022,10 @@ pub(crate) struct Transformed {
 /// What the backward pass of a channel needs from its forward pass.
 pub(crate) struct ChannelPass {
     pub transformed: Transformed,
-    /// Of `Model::uncalibrated_media`.
-    uncalibrated: Option<Transformed>,
-    /// Incremental outcome per unit of coefficient, by geo. With an ROI calibration, that of the
-    /// media on its dates.
+    /// Of `Model::prior_media`.
+    compared: Option<Transformed>,
+    /// Outcome per unit of coefficient that the prior is about, by geo: that of all media, or its
+    /// difference from `compared`. Empty for a prior on the coefficient.
     unit_outcome: Vec<f64>,
     /// `[geo]`
     pub beta: Vec<f64>,
@@ -985,6 +1130,52 @@ fn check_variation(name: &str, values: &[f64], n_geos: usize, knot_per_time: boo
         return Err(format!("`{name}` does not vary across geos; use fewer knots or drop it").into());
     }
     Ok(())
+}
+
+/// `priors` for each of `n` elements.
+fn checked_priors(
+    name: &str,
+    priors: &[Prior],
+    n: usize,
+    (low, high): (f64, f64),
+    is_divisor: bool,
+) -> Result<Vec<Prior>> {
+    if n > 0 && priors.len() != 1 && priors.len() != n {
+        return Err(format!("{} priors for `{name}`, expected 1 or {n}", priors.len()).into());
+    }
+    for prior in priors {
+        let (a, b) = prior.support();
+        let zero = is_divisor && *prior == Prior::Fixed(0.0);
+        if !prior.is_valid() || a < low || b > high || zero {
+            return Err(format!("the prior of `{name}` is invalid or outside its range: {prior:?}").into());
+        }
+    }
+    Ok(priors.iter().copied().cycle().take(n).collect())
+}
+
+/// For each element, the prior that is for its type. `range` is not for coefficients.
+/// The last value of `priors` is whether they were set.
+fn priors_by_type(
+    types: &[PriorType],
+    range: (f64, f64),
+    priors: &[(PriorType, &str, &[Prior], bool)],
+) -> Result<Vec<Prior>> {
+    if let Some((_, name, ..)) = priors.iter().find(|p| p.3 && !types.is_empty() && !types.contains(&p.0)) {
+        return Err(format!(
+            "`{name}` is set, but the prior types do not use it: change them, or leave it out"
+        )
+        .into());
+    }
+    let of = |(i, t): (usize, &PriorType)| {
+        let of_type = priors.iter().find(|p| p.0 == *t);
+        let (_, name, priors, _) =
+            of_type.ok_or("`roi` and `mroi` priors are only for paid channels, which have spend")?;
+        let any = (f64::NEG_INFINITY, f64::INFINITY);
+        let range = if *t == PriorType::Coefficient { any } else { range };
+        // With log-normal effects, the gradient divides by the others.
+        Ok(checked_priors(name, priors, types.len(), range, range.0 == 0.0)?[i])
+    };
+    types.iter().enumerate().map(of).collect()
 }
 
 fn default_roi_prior(data: &InputData, spend: &[f64]) -> Prior {

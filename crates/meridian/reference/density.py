@@ -38,6 +38,27 @@ CALIBRATION = spec.CalibrationSpec([
 ])
 
 
+# The parameter that each prior type is about, by the one whose place it takes in the Rust model.
+EFFECTS = {
+    "roi_m": {"roi": "roi_m", "mroi": "mroi_m", "contribution": "contribution_m", "coefficient": "beta_m"},
+    "roi_rf": {"roi": "roi_rf", "mroi": "mroi_rf", "contribution": "contribution_rf", "coefficient": "beta_rf"},
+    "contribution_om": {"contribution": "contribution_om", "coefficient": "beta_om"},
+    "contribution_orf": {"contribution": "contribution_orf", "coefficient": "beta_orf"},
+    "contribution_n": {"contribution": "contribution_n", "coefficient": "gamma_n"},
+}
+
+
+def effect_names(model_spec):
+  types = {
+      "roi_m": model_spec.effective_media_prior_type,
+      "roi_rf": model_spec.effective_rf_prior_type,
+      "contribution_om": model_spec.organic_media_prior_type,
+      "contribution_orf": model_spec.organic_rf_prior_type,
+      "contribution_n": model_spec.non_media_treatments_prior_type,
+  }
+  return {place: EFFECTS[place][t] for place, t in types.items()}
+
+
 def load_data(geo, revenue=True, media_only_dates=0, n_treatments=0):
   """The last `n_treatments` controls are taken for non-media treatments."""
   n_controls = len(CONTROLS) - n_treatments
@@ -185,8 +206,12 @@ def evaluate(data, model_spec, n_points=3):
             f"beta_{geo_kind}_dev": rng.normal(size=(n_geos, n)),
             effect: rng.uniform(0.2, 4, size=n) if kind == "rf" else rng.uniform(0.005, 0.1, size=n),
         }
+    names = effect_names(model_spec)
+    for place, name in names.items():
+      if place in theta and "contribution" in name and "contribution" not in place:
+        theta[place] = theta[place] / 40
     theta = {k: np.asarray(v, dtype=np.float64) for k, v in theta.items()}
-    value, grad = jax.value_and_grad(lambda x: density.log_prob(**x))(theta)
+    value, grad = jax.value_and_grad(lambda x: density.log_prob(**{names.get(k, k): v for k, v in x.items()}))(theta)
     keep = [k for k in theta if k not in fixed]
     merge = lambda x: merge_frequency(x, {k: np.full(theta[k].shape, np.nan) for k in fixed if k in theta})
     flat = lambda x: np.asarray(x, dtype=np.float64).T.ravel().tolist()
@@ -266,6 +291,23 @@ if __name__ == "__main__":
               knots=10,
               roi_calibration=CALIBRATION,
               rf_roi_calibration=spec.CalibrationSpec([spec.DateRange("2022-01-03", "2022-06-27")])),
+          n_points=2),
+      "national_mroi": evaluate(load_data(geo=False), spec.ModelSpec(media_prior_type="mroi"), n_points=2),
+      "frequency_prior_types": evaluate(
+          load_frequency(organic=False),
+          spec.ModelSpec(prior=sampled_slope, knots=10, media_prior_type="contribution", rf_prior_type="mroi"),
+          n_points=2),
+      "coefficient": evaluate(
+          load_frequency(organic=True),
+          spec.ModelSpec(
+              knots=10, media_prior_type="coefficient", organic_media_prior_type="coefficient",
+              organic_rf_prior_type="coefficient"),
+          n_points=2),
+      "normal_coefficient": evaluate(
+          load_data(geo=True, n_treatments=1),
+          spec.ModelSpec(
+              media_effects_dist="normal", knots=10, media_prior_type="coefficient",
+              non_media_treatments_prior_type="coefficient"),
           n_points=2),
   }
   (DATA / "density.json").write_text(json.dumps(cases).replace("NaN", "null"))

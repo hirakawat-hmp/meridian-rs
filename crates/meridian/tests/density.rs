@@ -2,7 +2,7 @@
 
 use meridian::data::InputData;
 use meridian::holdout::{HeldOutPeriod, Holdout};
-use meridian::model::{CalibrationPeriod, MediaEffects, Model, ModelSpec};
+use meridian::model::{CalibrationPeriod, MediaEffects, Model, ModelSpec, PriorType};
 use meridian::prior::Prior;
 use meridian::transform::{Decay, Knots};
 use serde_json::Value;
@@ -110,6 +110,30 @@ fn case(name: &str) -> Model {
             spec.roi_calibration.push(calibration(Some("Channel3"), "2022-01-03", Some("2022-06-27")));
             return Model::new(&load_frequency(false), &spec).unwrap();
         }
+        "national_mroi" => {
+            (data.0, spec.knots) = (false, Knots::Default);
+            spec.paid_prior_types = vec![PriorType::Mroi];
+        }
+        "frequency_prior_types" => {
+            // The last channel has a frequency, and the default for that.
+            let slope = sampled_slope[0];
+            let for_frequency = Prior::LogNormal { mu: 0.7, sigma: 0.4 };
+            spec.priors.slope_m = Some(vec![slope, slope, slope, for_frequency]);
+            let (contribution, mroi) = (PriorType::Contribution, PriorType::Mroi);
+            spec.paid_prior_types = vec![contribution, contribution, contribution, mroi];
+            return Model::new(&load_frequency(false), &spec).unwrap();
+        }
+        "coefficient" => {
+            spec.paid_prior_types = vec![PriorType::Coefficient];
+            spec.organic_prior_types = vec![PriorType::Coefficient];
+            return Model::new(&load_frequency(true), &spec).unwrap();
+        }
+        "normal_coefficient" => {
+            spec.media_effects = MediaEffects::Normal;
+            spec.paid_prior_types = vec![PriorType::Coefficient];
+            spec.treatment_prior_types = vec![PriorType::Coefficient];
+            return Model::new(&load_treatments(true, 0, 1), &spec).unwrap();
+        }
         _ => panic!("unknown case {name}"),
     }
     Model::new(&load(data.0, data.1, data.2), &spec).unwrap()
@@ -178,6 +202,43 @@ fn rejects_a_calibration_that_does_not_fit() {
     assert!(no_media.contains("`Channel1` has no media or no spend"), "{no_media}");
 }
 
+#[test]
+fn rejects_prior_types_that_do_not_fit() {
+    let error = |revenue: bool, set: &dyn Fn(&mut ModelSpec)| {
+        let mut spec = ModelSpec::default();
+        set(&mut spec);
+        Model::new(&load(true, revenue, 0), &spec).err().unwrap().to_string()
+    };
+    let (roi, mroi) = (PriorType::Roi, PriorType::Mroi);
+    let count = error(true, &|s| s.paid_prior_types = vec![roi, mroi]);
+    assert!(count.contains("2 in `paid_prior_types`, expected 1 or 4"), "{count}");
+    let calibration = error(true, &|s| {
+        s.paid_prior_types = vec![mroi];
+        s.roi_calibration = calibrations();
+    });
+    assert!(calibration.contains("`Channel1` has an ROI calibration, but no ROI prior"), "{calibration}");
+    // Without revenue per KPI, the default ROI prior is made for all media together.
+    let no_default = error(false, &|s| s.paid_prior_types = vec![roi, roi, PriorType::Contribution, roi]);
+    assert!(no_default.contains("`roi_m`"), "{no_default}");
+    let no_default = error(false, &|s| s.paid_prior_types = vec![mroi]);
+    assert!(no_default.contains("`mroi_m`"), "{no_default}");
+    let negative = error(true, &|s| {
+        s.paid_prior_types = vec![mroi];
+        s.priors.mroi_m = Some(vec![Prior::Normal { mean: 1.0, sd: 1.0 }]);
+    });
+    assert!(negative.contains("`mroi_m` is invalid or outside its range"), "{negative}");
+    // Without its type, a prior would do nothing.
+    let unused = error(true, &|s| s.priors.mroi_m = Some(vec![Prior::LogNormal { mu: 1.0, sigma: 0.5 }]));
+    assert!(unused.contains("`mroi_m` is set, but the prior types do not use it"), "{unused}");
+    let mut spec = ModelSpec::default();
+    spec.priors.beta_om = vec![Prior::HalfNormal { sd: 1.0 }];
+    let unused = Model::new(&load_funnel(2), &spec).err().unwrap().to_string();
+    assert!(unused.contains("`beta_om` is set"), "{unused}");
+    let spec = ModelSpec { organic_prior_types: vec![roi], ..Default::default() };
+    let organic = Model::new(&load_funnel(2), &spec).err().unwrap().to_string();
+    assert!(organic.contains("only for paid channels"), "{organic}");
+}
+
 /// Covers the map to the unbounded space, which the reference does not.
 #[test]
 fn unbounded_gradient_matches_finite_differences() {
@@ -188,6 +249,8 @@ fn unbounded_gradient_matches_finite_differences() {
         "organic_frequency",
         "treatment_options",
         "frequency_calibration",
+        "frequency_prior_types",
+        "coefficient",
     ] {
         let model = case(name);
         let q: Vec<f64> = (0..model.dim()).map(|i| (i as f64 * 0.7).sin() * 0.5).collect();
