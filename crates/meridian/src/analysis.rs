@@ -745,6 +745,15 @@ impl<'a> Analyzer<'a> {
         rows.collect()
     }
 
+    /// The highest slope of the saturation curves of a paid channel, over the draws.
+    pub(crate) fn highest_slope(&self, m: usize) -> f64 {
+        let slope = |model: &Model, theta: &[f64], m: usize| model.hill_parameters(m, theta).map(|(_, s)| s);
+        let own = self.draws.iter().filter_map(|theta| slope(self.model, theta, m));
+        let indirect = self.mediators.iter().filter_map(|x| Some((x, x.paid[m]?)));
+        let indirect = indirect.flat_map(|(x, m)| x.draws.iter().filter_map(move |t| slope(x.model, t, m)));
+        own.chain(indirect).fold(1.0, f64::max)
+    }
+
     /// Mean incremental outcome of each paid channel in each of its `scenarios`.
     pub(crate) fn mean_outcomes(&self, scope: &Scope, scenarios: &[Vec<Scenario>]) -> Result<Vec<Vec<f64>>> {
         let weights = self.weights(scope)?;
