@@ -1645,6 +1645,7 @@ fn prior(value: &Value, default: &str) -> String {
             "half_normal" => "半正規",
             "uniform" => "一様",
             "beta" => "ベータ",
+            "gamma" => "ガンマ",
             "fixed" => "固定",
             "truncated_normal" => "切断正規",
             "shifted_log_normal" => "ずらした対数正規",

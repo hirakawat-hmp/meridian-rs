@@ -6,12 +6,14 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use meridian::analysis::{Analyzer, ChangingEffect, Scope};
+use meridian::calibration::{Experiment, roi_prior};
 use meridian::data::{Columns, InputData};
 use meridian::eda::{Eda, check_priors, explore};
 use meridian::health::review;
 use meridian::model::Model;
 use meridian::optimize::{Goal, Options, optimize};
 use meridian::plan::Plan;
+use meridian::prior::Prior;
 use meridian::sample::SampleSettings;
 use meridian::transform::Knots;
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -66,6 +68,23 @@ struct RegisterDataset {
 #[serde(deny_unknown_fields)]
 struct RunEda {
     dataset_id: String,
+    #[serde(default)]
+    spec: Spec,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PriorFromExperiments {
+    dataset_id: String,
+    /// A paid channel.
+    channel: String,
+    experiments: Vec<Experiment>,
+    /// What was believed about the ROI before. By default, any positive ROI alike.
+    baseline: Option<Prior>,
+    /// The expected adstock decay per period, from 0 to 1. 0.5 by default. Give the mean of
+    /// `alpha_m` if the spec sets it.
+    alpha: Option<f64>,
+    /// The one to fit. Its `max_lag` and `adstock_decay` count.
     #[serde(default)]
     spec: Spec,
 }
@@ -269,6 +288,18 @@ impl Server {
     )]
     fn run_eda(&self, Parameters(args): Parameters<RunEda>) -> CallToolResult {
         answer(|store| eda(Dataset::load(store, &args.dataset_id)?.data()?, args.spec))
+    }
+
+    #[tool(
+        description = "Turns the results of experiments on a paid channel, such as a geo holdout or a lift test, into a prior on its ROI. It changes nothing: put the prior into roi_m of the spec, at the place of the channel, with the default for the others, since a single prior counts for all channels. Older and shorter experiments, and those at other levels of spend, count less",
+        annotations(read_only_hint = true)
+    )]
+    fn prior_from_experiments(&self, Parameters(args): Parameters<PriorFromExperiments>) -> CallToolResult {
+        answer(|store| {
+            let data = Dataset::load(store, &args.dataset_id)?.data()?;
+            let (spec, alpha) = (&args.spec.model, args.alpha.unwrap_or(0.5));
+            Ok(to_json(&roi_prior(&data, spec, &args.channel, &args.experiments, args.baseline, alpha)?))
+        })
     }
 
     #[tool(

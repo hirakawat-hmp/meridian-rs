@@ -25,7 +25,6 @@
 ## 未対応の機能
 
 - 複数モデルの予算最適化(`MultiModelBudgetOptimizer`、2.3.0で追加)
-- 実験結果からROIの事前分布を作る機能(`CalibrationBuilder`)
 - 地域や日付に分かれていない広告費の入力
 
 本家の保存形式の読み書き、MLflow連携、Looker Studio向けの出力には対応しません(Python環境向けのため)。

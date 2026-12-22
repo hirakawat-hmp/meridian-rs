@@ -1,0 +1,335 @@
+{
+ "one": {
+  "experiments": [
+   {
+    "estimate": 2.0,
+    "standard_error": 0.6,
+    "kpi_type": "revenue",
+    "spend": 1469720.4254501162,
+    "start": "2022-06-06",
+    "end": "2022-07-18",
+    "estimate_adjustment": 0.0,
+    "variance_adjustment": 0.0
+   }
+  ],
+  "kind": "Gamma",
+  "parameters": [
+   3.297373492504714,
+   1.5724184632205127
+  ],
+  "adjusted": [
+   [
+    2.0277777777777777,
+    1.0635947371572636,
+    1.0138888888888888,
+    0.013888888888888945,
+    0.30000000000000004,
+    1.82842712474619
+   ]
+  ]
+ },
+ "several": {
+  "experiments": [
+   {
+    "estimate": 2.0,
+    "standard_error": 0.6,
+    "kpi_type": "revenue",
+    "spend": 1469720.4254501162,
+    "start": "2022-06-06",
+    "end": "2022-07-18",
+    "estimate_adjustment": 0.0,
+    "variance_adjustment": 0.0
+   },
+   {
+    "estimate": 1.2,
+    "standard_error": 0.5,
+    "kpi_type": "revenue",
+    "spend": 587888.1701800465,
+    "start": "2023-03-06",
+    "end": "2023-03-16",
+    "estimate_adjustment": 0.1,
+    "variance_adjustment": 0.5
+   },
+   {
+    "estimate": 40.0,
+    "standard_error": 20.0,
+    "kpi_type": "non_revenue",
+    "spend": 5878881.701800465,
+    "start": "2021-06-07",
+    "end": "2021-12-06",
+    "estimate_adjustment": 0.0,
+    "variance_adjustment": 0.0
+   }
+  ],
+  "kind": "Gamma",
+  "parameters": [
+   9.853392285066008,
+   4.285255902887066
+  ],
+  "adjusted": [
+   [
+    1.8857121485667272,
+    1.0612416147648132,
+    0.9428560742833636,
+    0.0,
+    0.30000000000000004,
+    1.82842712474619
+   ],
+   [
+    3.44772,
+    1.1450503701386487,
+    2.7731,
+    1.7731,
+    1.1840000000000002,
+    0.7874614006186259
+   ],
+   [
+    1.165083254652777,
+    1.490715996018333,
+    0.8320081045972266,
+    0.0,
+    0.20000000000000018,
+    3.333055199287683
+   ]
+  ]
+ },
+ "weak": {
+  "experiments": [
+   {
+    "estimate": 0.1,
+    "standard_error": 0.5,
+    "kpi_type": "revenue",
+    "spend": 293944.08509002323,
+    "start": "2023-05-01",
+    "end": "2023-06-05",
+    "estimate_adjustment": 0.0,
+    "variance_adjustment": 0.0
+   }
+  ],
+  "kind": "Gamma",
+  "parameters": [
+   1.4448002118775887,
+   1.7786143553946874
+  ],
+  "adjusted": [
+   [
+    0.1030241935483871,
+    0.9704813880167988,
+    1.030241935483871,
+    0.030241935483871024,
+    2.2051282051282053,
+    0.5319663573359739
+   ]
+  ]
+ },
+ "binomial": {
+  "experiments": [
+   {
+    "estimate": 1.2,
+    "standard_error": 0.5,
+    "kpi_type": "revenue",
+    "spend": 587888.1701800465,
+    "start": "2023-03-06",
+    "end": "2023-03-16",
+    "estimate_adjustment": 0.1,
+    "variance_adjustment": 0.5
+   },
+   {
+    "estimate": 40.0,
+    "standard_error": 20.0,
+    "kpi_type": "non_revenue",
+    "spend": 5878881.701800465,
+    "start": "2021-06-07",
+    "end": "2021-12-06",
+    "estimate_adjustment": 0.0,
+    "variance_adjustment": 0.0
+   }
+  ],
+  "kind": "Gamma",
+  "parameters": [
+   8.958807169773777,
+   3.007918164390081
+  ],
+  "adjusted": [
+   [
+    3.9859731545808144,
+    1.1930114936687155,
+    3.221644295484012,
+    2.2216442954840114,
+    1.1840000000000002,
+    0.7874614006186259
+   ],
+   [
+    1.4003268095769228,
+    1.490715996018333,
+    1.0,
+    0.0,
+    0.20000000000000018,
+    3.333055199287683
+   ]
+  ]
+ },
+ "log_normal_baseline": {
+  "experiments": [
+   {
+    "estimate": 2.0,
+    "standard_error": 0.6,
+    "kpi_type": "revenue",
+    "spend": 1469720.4254501162,
+    "start": "2022-06-06",
+    "end": "2022-07-18",
+    "estimate_adjustment": 0.0,
+    "variance_adjustment": 0.0
+   }
+  ],
+  "kind": "Gamma",
+  "parameters": [
+   3.2037583370576215,
+   2.08941145352295
+  ],
+  "adjusted": [
+   [
+    2.0277777777777777,
+    1.0635947371572636,
+    1.0138888888888888,
+    0.013888888888888945,
+    0.30000000000000004,
+    1.82842712474619
+   ]
+  ]
+ },
+ "sure_baseline": {
+  "experiments": [
+   {
+    "estimate": 0.1,
+    "standard_error": 0.5,
+    "kpi_type": "revenue",
+    "spend": 293944.08509002323,
+    "start": "2023-05-01",
+    "end": "2023-06-05",
+    "estimate_adjustment": 0.0,
+    "variance_adjustment": 0.0
+   }
+  ],
+  "kind": "LogNormal",
+  "parameters": [
+   0.08147110124475095,
+   0.2666332340196379
+  ],
+  "adjusted": [
+   [
+    0.1030241935483871,
+    0.9704813880167988,
+    1.030241935483871,
+    0.030241935483871024,
+    2.2051282051282053,
+    0.5319663573359739
+   ]
+  ]
+ },
+ "normal_baseline": {
+  "experiments": [
+   {
+    "estimate": 0.1,
+    "standard_error": 0.5,
+    "kpi_type": "revenue",
+    "spend": 293944.08509002323,
+    "start": "2023-05-01",
+    "end": "2023-06-05",
+    "estimate_adjustment": 0.0,
+    "variance_adjustment": 0.0
+   }
+  ],
+  "kind": "Normal",
+  "parameters": [
+   0.2955721611683802,
+   0.6891807608620597
+  ],
+  "adjusted": [
+   [
+    0.1030241935483871,
+    0.9704813880167988,
+    1.030241935483871,
+    0.030241935483871024,
+    2.2051282051282053,
+    0.5319663573359739
+   ]
+  ]
+ },
+ "truncated_baseline": {
+  "experiments": [
+   {
+    "estimate": 2.0,
+    "standard_error": 0.6,
+    "kpi_type": "revenue",
+    "spend": 1469720.4254501162,
+    "start": "2022-06-06",
+    "end": "2022-07-18",
+    "estimate_adjustment": 0.0,
+    "variance_adjustment": 0.0
+   }
+  ],
+  "kind": "Gamma",
+  "parameters": [
+   3.7488281020136296,
+   2.5223921305270864
+  ],
+  "adjusted": [
+   [
+    2.0277777777777777,
+    1.0635947371572636,
+    1.0138888888888888,
+    0.013888888888888945,
+    0.30000000000000004,
+    1.82842712474619
+   ]
+  ]
+ },
+ "gamma_baseline": {
+  "experiments": [
+   {
+    "estimate": 0.1,
+    "standard_error": 0.5,
+    "kpi_type": "revenue",
+    "spend": 293944.08509002323,
+    "start": "2023-05-01",
+    "end": "2023-06-05",
+    "estimate_adjustment": 0.0,
+    "variance_adjustment": 0.0
+   },
+   {
+    "estimate": 1.2,
+    "standard_error": 0.5,
+    "kpi_type": "revenue",
+    "spend": 587888.1701800465,
+    "start": "2023-03-06",
+    "end": "2023-03-16",
+    "estimate_adjustment": 0.1,
+    "variance_adjustment": 0.5
+   }
+  ],
+  "kind": "Gamma",
+  "parameters": [
+   3.8085827290379335,
+   3.4346846701682763
+  ],
+  "adjusted": [
+   [
+    0.1030241935483871,
+    0.9704813880167988,
+    1.030241935483871,
+    0.030241935483871024,
+    2.2051282051282053,
+    0.5319663573359739
+   ],
+   [
+    2.5153125,
+    1.056829592533563,
+    1.99609375,
+    0.9960937500000001,
+    1.1840000000000002,
+    0.7874614006186259
+   ]
+  ]
+ }
+}

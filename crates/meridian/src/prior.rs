@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use nuts_rs::rand::{Rng, RngExt};
-use rand_distr::{Beta, Distribution, StandardNormal};
+use rand_distr::{Beta, Distribution, Gamma, StandardNormal};
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -43,6 +43,11 @@ pub enum Prior {
         a: f64,
         b: f64,
     },
+    /// Its mean is `shape / rate`.
+    Gamma {
+        shape: f64,
+        rate: f64,
+    },
 }
 
 impl Prior {
@@ -64,7 +69,9 @@ impl Prior {
                     && high.is_finite()
                     && low < high
             }
-            Prior::Beta { a, b } => a.is_finite() && a > 0.0 && b.is_finite() && b > 0.0,
+            Prior::Beta { a, b } | Prior::Gamma { shape: a, rate: b } => {
+                a.is_finite() && a > 0.0 && b.is_finite() && b > 0.0
+            }
         }
     }
 
@@ -72,7 +79,7 @@ impl Prior {
         match self {
             Prior::Fixed(v) => (v, v),
             Prior::Normal { .. } => (f64::NEG_INFINITY, f64::INFINITY),
-            Prior::HalfNormal { .. } | Prior::LogNormal { .. } => (0.0, f64::INFINITY),
+            Prior::HalfNormal { .. } | Prior::LogNormal { .. } | Prior::Gamma { .. } => (0.0, f64::INFINITY),
             Prior::ShiftedLogNormal { shift, .. } => (shift, f64::INFINITY),
             Prior::Beta { .. } => (0.0, 1.0),
             Prior::Uniform { low, high } | Prior::TruncatedNormal { low, high, .. } => (low, high),
@@ -99,6 +106,7 @@ impl Prior {
             Prior::Beta { a, b } => {
                 ((a - 1.0) * x.ln() + (b - 1.0) * (-x).ln_1p(), (a - 1.0) / x - (b - 1.0) / (1.0 - x))
             }
+            Prior::Gamma { shape, rate } => ((shape - 1.0) * x.ln() - rate * x, (shape - 1.0) / x - rate),
         }
     }
 
@@ -116,10 +124,31 @@ impl Prior {
                 mean + sd * (density(a) - density(b)) / (normal_cdf(b) - normal_cdf(a))
             }
             Prior::Beta { a, b } => a / (a + b),
+            Prior::Gamma { shape, rate } => shape / rate,
         }
     }
 
-    /// `None` for a beta prior, whose quantiles have no closed form.
+    pub(crate) fn sd(self) -> f64 {
+        match self {
+            Prior::Fixed(_) => 0.0,
+            Prior::Normal { sd, .. } => sd,
+            Prior::HalfNormal { sd } => sd * (1.0 - std::f64::consts::FRAC_2_PI).sqrt(),
+            Prior::LogNormal { sigma, .. } => self.mean() * (sigma * sigma).exp_m1().sqrt(),
+            Prior::ShiftedLogNormal { mu, sigma, .. } => Prior::LogNormal { mu, sigma }.sd(),
+            Prior::Uniform { low, high } => (high - low) / 12f64.sqrt(),
+            Prior::TruncatedNormal { mean, sd, low, high } => {
+                let (a, b) = ((low - mean) / sd, (high - mean) / sd);
+                let within = normal_cdf(b) - normal_cdf(a);
+                let density = |z: f64| (-0.5 * z * z).exp() / (2.0 * std::f64::consts::PI).sqrt() / within;
+                let (from_a, from_b) = (density(a), density(b));
+                sd * (1.0 + a * from_a - b * from_b - (from_a - from_b).powi(2)).sqrt()
+            }
+            Prior::Beta { a, b } => (a * b / (a + b + 1.0)).sqrt() / (a + b),
+            Prior::Gamma { shape, rate } => shape.sqrt() / rate,
+        }
+    }
+
+    /// `None` for a beta prior, which nothing needs the quantiles of.
     pub(crate) fn quantile(self, p: f64) -> Option<f64> {
         Some(match self {
             Prior::Fixed(v) => v,
@@ -133,6 +162,17 @@ impl Prior {
                 mean + sd * normal_quantile(a + p * (b - a))
             }
             Prior::Beta { .. } => return None,
+            Prior::Gamma { shape, rate } => {
+                let (mut low, mut high) = (0.0, shape + 1.0);
+                while gamma_cdf(shape, high) < p {
+                    high *= 2.0;
+                }
+                for _ in 0..80 {
+                    let middle = (low + high) / 2.0;
+                    if gamma_cdf(shape, middle) < p { low = middle } else { high = middle }
+                }
+                low / rate
+            }
         })
     }
 
@@ -165,6 +205,7 @@ impl Prior {
                 }
             }
             Prior::Beta { a, b } => Beta::new(a, b).expect("a valid prior").sample(rng),
+            Prior::Gamma { shape, rate } => Gamma::new(shape, 1.0 / rate).expect("a valid prior").sample(rng),
         }
     }
 
@@ -200,6 +241,20 @@ pub(crate) fn ln_normal_tail(z: f64) -> (f64, f64) {
     (ln_density + (series / z).ln(), z / series)
 }
 
+/// For a rate of 1.
+fn gamma_cdf(shape: f64, x: f64) -> f64 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    let (mut term, mut sum, mut n) = (1.0, 1.0, shape);
+    while term > 1e-17 * sum {
+        n += 1.0;
+        term *= x / n;
+        sum += term;
+    }
+    ((shape * x.ln() - x - libm::lgamma(shape + 1.0)).exp() * sum).min(1.0)
+}
+
 fn normal_quantile(p: f64) -> f64 {
     let (mut low, mut high) = (-40.0, 40.0);
     for _ in 0..80 {
@@ -224,6 +279,7 @@ mod tests {
             Prior::TruncatedNormal { mean: 5.0, sd: 1.0, low: 0.0, high: 3.0 },
             Prior::TruncatedNormal { mean: 0.2, sd: 4.0, low: 0.0, high: 1.0 },
             Prior::Beta { a: 1.0, b: 99.0 },
+            Prior::Gamma { shape: 3.0, rate: 2.0 },
         ];
         let mut rng = StdRng::seed_from_u64(1);
         for p in priors {
@@ -243,9 +299,24 @@ mod tests {
             let ours = (0..n).map(|_| p.sample(&mut rng)).sum::<f64>() / n as f64;
             assert!((ours - mean).abs() < 4.0 * (variance / n as f64).sqrt(), "{p:?}: {ours} vs {mean}");
             assert!((p.mean() - mean).abs() < 1e-6 * mean.abs(), "{p:?}: {} vs {mean}", p.mean());
+            assert!(
+                (p.sd() / variance.sqrt() - 1.0).abs() < 1e-5,
+                "{p:?}: {} vs {}",
+                p.sd(),
+                variance.sqrt()
+            );
             let Some(quantile) = p.quantile(0.3) else { continue };
             let below = (0..n).filter(|_| p.sample(&mut rng) < quantile).count() as f64 / n as f64;
             assert!((below - 0.3).abs() < 4.0 * (0.21 / n as f64).sqrt(), "{p:?}: {below}");
+        }
+    }
+
+    #[test]
+    fn gamma_with_a_shape_of_1_is_exponential() {
+        let gamma = Prior::Gamma { shape: 1.0, rate: 2.0 };
+        for p in [0.01f64, 0.5, 0.999] {
+            let expected = -(-p).ln_1p() / 2.0;
+            assert!((gamma.quantile(p).unwrap() - expected).abs() < 1e-12, "{p}");
         }
     }
 
@@ -269,6 +340,7 @@ mod tests {
             Prior::TruncatedNormal { mean: 0.8, sd: 0.8, low: 0.1, high: 10.0 },
             Prior::ShiftedLogNormal { mu: 0.7, sigma: 0.4, shift: 0.1 },
             Prior::Beta { a: 2.0, b: 9.0 },
+            Prior::Gamma { shape: 3.0, rate: 2.0 },
         ];
         let h = 1e-6;
         for p in priors {
