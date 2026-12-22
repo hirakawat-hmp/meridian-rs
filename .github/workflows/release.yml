@@ -3,6 +3,7 @@ name: リリース
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch: # Builds and packages, but publishes nothing.
 
 permissions:
   contents: read
@@ -50,8 +51,11 @@ jobs:
           path: binaries
           merge-multiple: true
       - run: plugin/package.sh binaries
+      - run: unzip -l target/dist/meridian-mcp.mcpb
       - name: タグとCargo.tomlのバージョンが同じか確かめる
+        if: github.ref_type == 'tag'
         run: test "v$(unzip -p target/dist/meridian-mcp.mcpb manifest.json | jq -r .version)" = "$GITHUB_REF_NAME"
-      - run: gh release create "$GITHUB_REF_NAME" --verify-tag target/dist/meridian-mcp-plugin.zip target/dist/meridian-mcp.mcpb
+      - if: github.ref_type == 'tag'
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag target/dist/meridian-mcp-plugin.zip target/dist/meridian-mcp.mcpb
         env:
           GH_TOKEN: ${{ github.token }}

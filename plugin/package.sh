@@ -21,10 +21,10 @@ add meridian-mcp.exe win32
 [ "$platforms" != '[]' ] || { echo "no binary in $binaries" >&2; exit 1; }
 jq --arg v "$version" --argjson p "$platforms" '.version = $v | .compatibility.platforms = $p' \
   plugin/manifest.json > "$dist/mcpb/manifest.json"
-cp plugin/LICENSE "$dist/mcpb/"
+cp LICENSE "$dist/mcpb/"
 (cd "$dist/mcpb" && zip -qrX ../meridian-mcp.mcpb .)
 
-cp -R plugin/.claude-plugin plugin/skills plugin/LICENSE UPSTREAM.md "$dist/plugin/"
+cp -R plugin/.claude-plugin plugin/skills LICENSE UPSTREAM.md "$dist/plugin/"
 cp "$dist/meridian-mcp.mcpb" "$dist/plugin/"
 jq --arg v "$version" '.version = $v | .mcpServers = "./meridian-mcp.mcpb"' \
   plugin/.claude-plugin/plugin.json > "$dist/plugin/.claude-plugin/plugin.json"

@@ -1,6 +1,8 @@
-# meridian-mcp
+# meridian-rs
 
 [Google Meridian](https://github.com/google/meridian) 2.3.0 をRustで書き直し、MCPサーバーとして提供するためのリポジトリです。
+
+個人が作っている非公式の実装です。Googleの公式版ではなく、Googleによる承認や支援も受けていません。
 
 ## MCPサーバー
 
@@ -37,7 +39,7 @@ claude --plugin-dir target/dist/meridian-mcp-plugin.zip
 - `target/dist/meridian-mcp-plugin.zip`: Claude Code用。スキルとMCPサーバーの両方が入る。上の `claude mcp add` は不要
 - `target/dist/meridian-mcp.mcpb`: Claude Desktopのチャット用。MCPサーバーだけが入る。プラグインのアップロード画面では選べないので、設定の「拡張機能」→「詳細設定」→「拡張機能をインストール…」から入れる。Macで、管理画面を開くところまで確認済み(学習とレポートは未確認)
 - 手元で作ると、そのPCのOSとCPU用になる。`package.sh` に渡すフォルダに `meridian-mcp` と `meridian-mcp.exe` の両方を置くと、1つでMacとWindowsの両方に対応する
-- `v` で始まるタグをプッシュすると、GitHub ActionsがMac(Apple SiliconとIntel)とWindowsのビルドをまとめてReleasesに載せる(`release.yml`)。まだ一度も動かしていない
+- `v` で始まるタグをプッシュすると、GitHub ActionsがMac(Apple SiliconとIntel)とWindowsのビルドをまとめてReleasesに載せる(`release.yml`)。Actionsの画面から手動で動かすと、Releasesには載せず、ビルドとまとめるところまでを確かめる
 - 署名はない。ほかのPCでは、OSに止められるおそれがある
 
 ## 学習エンジン(段階2: フルファネルまで)
@@ -71,3 +73,7 @@ MERIDIAN_BACKEND=jax uv run --python 3.12 --with google-meridian==2.3.0 eda.py
 # 両方で学習し、ROIなどの事後分布を並べる
 uv run --python 3.12 --with google-meridian==2.3.0 posterior.py national
 ```
+
+## ライセンス
+
+[Apache License 2.0](LICENSE)。本家のスキルを直して含んでいます(Copyright The Meridian Authors、変更点は [UPSTREAM.md](UPSTREAM.md))。テスト用のCSVは本家のサンプルデータを写したものです([出典](crates/meridian/tests/data/README.md))。
