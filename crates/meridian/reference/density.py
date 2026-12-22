@@ -30,6 +30,14 @@ HOLDOUT = spec.HoldoutSpec([
 ])
 
 
+# From before the first KPI for one channel, two periods for another.
+CALIBRATION = spec.CalibrationSpec([
+    spec.ChannelCalibrationSpec(["Channel1"], [spec.DateRange("2021-02-08", "2021-08-30")]),
+    spec.ChannelCalibrationSpec(
+        ["Channel2"], [spec.DateRange("2021-08-30", "2021-11-29"), spec.DateRange("2023-10-02", None)]),
+])
+
+
 def load_data(geo, revenue=True, media_only_dates=0, n_treatments=0):
   """The last `n_treatments` controls are taken for non-media treatments."""
   n_controls = len(CONTROLS) - n_treatments
@@ -243,5 +251,21 @@ if __name__ == "__main__":
           n_points=2),
       "holdout": evaluate(
           load_data(geo=True), spec.ModelSpec(knots=10, unique_sigma_for_each_geo=True, holdout=HOLDOUT), n_points=2),
+      "national_calibration": evaluate(
+          load_data(geo=False),
+          spec.ModelSpec(
+              hill_before_adstock=True,
+              roi_calibration=spec.CalibrationSpec([spec.DateRange("2021-08-30", "2021-11-29")])),
+          n_points=2),
+      "calibration": evaluate(
+          load_data(geo=True, media_only_dates=5),
+          spec.ModelSpec(prior=sampled_slope, knots=10, roi_calibration=CALIBRATION), n_points=2),
+      "frequency_calibration": evaluate(
+          load_frequency(organic=False),
+          spec.ModelSpec(
+              knots=10,
+              roi_calibration=CALIBRATION,
+              rf_roi_calibration=spec.CalibrationSpec([spec.DateRange("2022-01-03", "2022-06-27")])),
+          n_points=2),
   }
   (DATA / "density.json").write_text(json.dumps(cases).replace("NaN", "null"))

@@ -450,7 +450,12 @@ fn reports_on_awkward_data() {
             _ => json!({ "random": { "ratio": 0.2, "balanced": true } }),
         };
         let baselines = json!({ "event": { "value": 0.5 } });
-        let model = json!({ "knots": { "count": 4 }, "treatment_baselines": baselines, "holdout": holdout });
+        let mut model =
+            json!({ "knots": { "count": 4 }, "treatment_baselines": baselines, "holdout": holdout });
+        if geos > 1 {
+            model["roi_calibration"] =
+                json!([{ "channels": [names[1]], "start": dates[10], "end": dates[30] }]);
+        }
         let spec = json!({ "model": model });
         let args = json!({ "dataset_id": dataset_id, "spec": spec, "currency": "円" });
         let eda = server.ok("create_eda_report", args.clone());

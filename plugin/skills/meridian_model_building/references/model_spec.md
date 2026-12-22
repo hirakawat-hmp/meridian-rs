@@ -33,8 +33,24 @@ default, so give only what differs.
 | `treatment_baselines` | `"min"` | The value of each non-media treatment that its effect is measured against: `{"discount_rate": {"value": 0}, "price": "max"}`. Set it if the lowest value is unusual, or is not the normal state. Per capita if the treatment is scaled by population. |
 | `media_effects` | `log_normal` | `normal` if a channel may have a negative effect in some geos. |
 | `unique_sigma_for_each_geo` | false | If the noise differs much between geos. |
+| `roi_calibration` | none: all dates | If what is known about the ROI, such as from an experiment, is about some dates only. Below. |
 | `holdout` | none | To see how well the model predicts data it was not fitted to. Below. |
 | `priors` | Meridian's | Below. |
+
+## ROI Calibration
+
+`[{"channels": ["TV"], "start": "2024-04-01", "end": "2024-06-24"}]` makes the
+`roi_m` prior of TV one on the ROI of its media and spend on these dates alone.
+All dates still count for the fit, and the results are still of all dates.
+
+*   Without `channels` it is for all paid channels. Channels that no period
+    names keep a prior on the ROI of all dates. A channel may have several
+    periods.
+*   `start` and `end` must be dates of the data. The channel needs media and
+    spend in between.
+*   Set `roi_m` of the channel to what the experiment found, with a `sigma` that
+    fits its uncertainty. The period alone, with the default prior, says little.
+*   The ROI checks of `health` are about the ROI of these dates.
 
 ## Holdout
 

@@ -1552,6 +1552,10 @@ fn settings(d: &Data, w: &Words, out: &mut Vec<Page>) {
         };
         rows.insert(3, vec!["学習から外した分".into(), what]);
     }
+    if let Some(periods) = model["roi_calibration"].as_array().filter(|p| !p.is_empty()) {
+        let what = format!("指定した期間{}件（指定のないチャネルは全期間）", periods.len());
+        rows.insert(1, vec!["ROIの想定の対象".into(), what]);
+    }
     let columns = [("レポートでの名前", 230.0, false), ("CSVの列", 330.0, false)];
     let tables = Table::new(LEFT, 136.0, &columns, w.columns()).pages(48.0, 500.0);
     let n = tables.len();

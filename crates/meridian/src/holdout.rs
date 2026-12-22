@@ -41,7 +41,10 @@ impl Holdout {
     /// Whether each KPI value is held out, `[geo][time]`.
     pub(crate) fn mask(&self, data: &InputData) -> Result<Vec<bool>> {
         let mask = match self {
-            Holdout::Periods(periods) => by_period(periods, data)?,
+            Holdout::Periods(periods) => {
+                let named = periods.iter().map(|p| (&p.geos, &p.start, &p.end));
+                by_period("the holdout", named, &data.geos, &data.times)?
+            }
             Holdout::Random { ratio, seed, balanced } => {
                 let (n_geos, n_times) = (data.geos.len(), data.times.len());
                 let n = (ratio * n_times as f64).round_ties_even();
@@ -65,29 +68,35 @@ impl Holdout {
     }
 }
 
-fn by_period(periods: &[HeldOutPeriod], data: &InputData) -> Result<Vec<bool>> {
-    let n_times = data.times.len();
-    let mut mask = vec![false; data.geos.len() * n_times];
+/// Whether each date is in a period, `[row][date]`. A period has the rows it is for, or `None` for
+/// all, and its first and last date, or `None` for that of the data.
+pub(crate) fn by_period<'a>(
+    what: &str,
+    periods: impl Iterator<Item = (&'a Option<Vec<String>>, &'a Option<String>, &'a Option<String>)>,
+    rows: &[String],
+    dates: &[String],
+) -> Result<Vec<bool>> {
+    let n = dates.len();
+    let mut mask = vec![false; rows.len() * n];
     let find = |all: &[String], name: &str| {
-        all.iter()
-            .position(|x| x == name)
-            .ok_or_else(|| format!("the holdout names `{name}`, which has no KPI"))
+        let unknown = || format!("{what} names `{name}`, but can only name {}", all.join(", "));
+        all.iter().position(|x| x == name).ok_or_else(unknown)
     };
-    for period in periods {
-        let start = period.start.as_ref().map_or(Ok(0), |d| find(&data.times, d))?;
-        let end = period.end.as_ref().map_or(Ok(n_times - 1), |d| find(&data.times, d))?;
+    for (names, start, end) in periods {
+        let start = start.as_ref().map_or(Ok(0), |d| find(dates, d))?;
+        let end = end.as_ref().map_or(Ok(n - 1), |d| find(dates, d))?;
         if start > end {
-            return Err("a period of the holdout ends before it starts".into());
+            return Err(format!("a period of {what} ends before it starts").into());
         }
-        let geos = match &period.geos {
-            Some(names) if names.is_empty() => return Err("a period of the holdout has no geos".into()),
-            Some(names) => {
-                names.iter().map(|g| find(&data.geos, g)).collect::<std::result::Result<_, _>>()?
+        let selected = match names {
+            Some(names) if names.is_empty() => {
+                return Err(format!("a period of {what} is for an empty list").into());
             }
-            None => (0..data.geos.len()).collect::<Vec<_>>(),
+            Some(names) => names.iter().map(|x| find(rows, x)).collect::<std::result::Result<_, _>>()?,
+            None => (0..rows.len()).collect::<Vec<_>>(),
         };
-        for g in geos {
-            mask[g * n_times + start..=g * n_times + end].fill(true);
+        for row in selected {
+            mask[row * n + start..=row * n + end].fill(true);
         }
     }
     Ok(mask)
