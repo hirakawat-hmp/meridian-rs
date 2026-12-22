@@ -3,11 +3,12 @@
 use meridian::data::InputData;
 use meridian::eda::{Check, Eda, Kind, Severity, check_priors, explore};
 use meridian::model::{Model, ModelSpec};
+use meridian::prior::Prior;
 use meridian::transform::Knots;
 use serde_json::Value;
 
 mod sample_data;
-use sample_data::{CONTROLS, load, load_frequency};
+use sample_data::{CONTROLS, load, load_frequency, load_treatments, set_treatment_options};
 
 /// The same changes as in the reference.
 fn broken() -> InputData {
@@ -109,6 +110,11 @@ fn checks_match_meridian() {
                 spec.population_scaled_controls = vec![CONTROLS[1].into()];
                 broken()
             }
+            "national_treatment" => load_treatments(false, 0, 1),
+            "treatments" => {
+                set_treatment_options(&mut spec);
+                load_treatments(true, 5, 2)
+            }
             _ => panic!("unknown case {name}"),
         };
         let eda = explore(&data, &spec).unwrap();
@@ -132,6 +138,43 @@ fn checks_match_meridian() {
             }
         }
     }
+}
+
+#[test]
+fn automatic_knots_match_meridian() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/knots.json");
+    let cases: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    for (name, expected) in cases.as_object().unwrap() {
+        let data = match name.as_str() {
+            "national" => load(false, true, 0),
+            "geo" => load(true, true, 5),
+            geo => {
+                let mut data = load(true, true, 0);
+                let (g, n) = (geo.parse::<usize>().unwrap(), data.times.len());
+                data.kpi = data.kpi[g * n..][..n].repeat(data.geos.len());
+                data
+            }
+        };
+        let expected = serde_json::from_value(expected.clone()).unwrap();
+        assert_eq!(Knots::Automatic.choose(&data).unwrap(), Knots::At(expected), "{name}");
+    }
+    let mut data = load(false, true, 0);
+    data.times.truncate(8);
+    assert!(Knots::Automatic.choose(&data).is_err());
+}
+
+#[test]
+fn total_baseline_can_be_kept_positive() {
+    let data = load_treatments(true, 5, 1);
+    let mut spec = ModelSpec { knots: Knots::Count(10), ..Default::default() };
+    let negative = |spec: &ModelSpec| {
+        check_priors(&Model::new(&data, spec).unwrap(), 1000, 1).unwrap().negative_baseline_probability
+    };
+    assert!(negative(&spec) > 0.0);
+    spec.positive_total_baseline = true;
+    assert_eq!(negative(&spec), 0.0);
+    spec.priors.knot_values = vec![Prior::Normal { mean: 1.0, sd: 5.0 }];
+    assert!(Model::new(&data, &spec).is_err());
 }
 
 /// The mean of the ROI prior and of the contribution prior are known.

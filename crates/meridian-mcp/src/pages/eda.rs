@@ -163,6 +163,7 @@ fn trends(series: &[Series], w: &Words, out: &mut Vec<Page>) {
                 "outcome" => format!("{}ごとの{}", w.every(), w.outcome()),
                 "spend" => "広告費".into(),
                 "organic_media" => "費用のない配信量".into(),
+                "treatment" => "施策".into(),
                 _ => "外部要因".into(),
             };
             let number = |v| {
@@ -359,26 +360,27 @@ fn geo_and_time(data: &Data, w: &Words, out: &mut Vec<Page>) {
         }
         page.add(text(876.0, 150.0, 356.0, "設定に関わること").size(18.0).bold());
         let n = w.dates.len();
-        let sections = match &data.spec["model"]["knots"] {
-            Value::Object(o) if o.contains_key("count") => o["count"].as_u64().unwrap_or_default() as usize,
-            Value::Object(o) => o.values().next().and_then(Value::as_array).map_or(n, Vec::len),
-            _ => n,
-        };
+        let sections = data.models[0].n_knots;
         let advice = if most.is_some() {
             "細かくしすぎると、広告の効果と季節の波を見分けにくい。"
         } else {
             ""
         };
         let time = format!("{advice}今の設定は、{n}{every}に{sections}区切り。");
-        let controls = stats.iter().filter(|g| w.columns.controls.contains(&g.variable));
-        let populous = controls.filter(|g| g.population_correlation.abs() > 0.5);
+        let (controls, treatments) = (&w.columns.controls, &w.columns.non_media_treatments);
+        let not_media =
+            stats.iter().filter(|g| controls.contains(&g.variable) || treatments.contains(&g.variable));
+        let populous = not_media.filter(|g| g.population_correlation.abs() > 0.5);
         let people = match populous
             .max_by(|a, b| a.population_correlation.abs().total_cmp(&b.population_correlation.abs()))
         {
-            None => "人口との相関が強い外部要因はない。".into(),
+            None if treatments.is_empty() => "人口との相関が強い外部要因はない。".into(),
+            None => "人口との相関が強い外部要因や施策はない。".into(),
             Some(g) => {
-                let scaled = data.spec["model"]["population_scaled_controls"].as_array();
-                let is_scaled = scaled.is_some_and(|all| all.iter().any(|c| *c == g.variable));
+                let is_scaled = ["population_scaled_controls", "population_scaled_treatments"]
+                    .iter()
+                    .filter_map(|key| data.spec["model"][key].as_array())
+                    .any(|all| all.iter().any(|c| *c == g.variable));
                 let (name, r) = (w.name(&g.variable), decimals(g.population_correlation, 2));
                 if is_scaled {
                     format!("{name}は、人口で割ってから学習する設定。それでも人口との相関が{r}残っている。")
@@ -453,7 +455,8 @@ fn expectations(priors: &super::Priors, spec: &Value, w: &Words, out: &mut Vec<P
         priors.contributions.iter().map(|(name, v)| (name.as_str(), v.unwrap_or(0.0))).collect();
     shares.sort_by(|a, b| b.1.total_cmp(&a.1));
     let total: f64 = shares.iter().map(|s| s.1).sum();
-    let what = if w.columns.organic_media.is_empty() { "広告" } else { "広告など" };
+    let only_ads = w.columns.organic_media.is_empty() && w.columns.non_media_treatments.is_empty();
+    let what = if only_ads { "広告" } else { "広告など" };
     let title = format!("学習前の想定では、{what}が{}の{}を占める", w.outcome(), percent(total, 0));
     let max = shares[0].1.max(0.01);
     let ticks = crate::slide::ticks(max * 100.0);
@@ -475,11 +478,28 @@ fn expectations(priors: &super::Priors, spec: &Value, w: &Words, out: &mut Vec<P
         }
         page.add(text(876.0, 150.0, 356.0, "想定の良し悪しを見る").size(18.0).bold());
         let negative = priors.negative_baseline_probability;
-        let mut notes = vec![(
-            format!("ベースラインが負になる確率 {}", percent(negative, 0)),
-            format!("広告がないときの{}が負になる想定は、広告を大きく見すぎている。", w.outcome()),
-        )];
+        let mut notes = vec![if spec["model"]["positive_total_baseline"] == true {
+            (
+                "ベースラインは負にならない設定".into(),
+                format!("広告がないときの{}は、合計が負にならないように制限した。", w.outcome()),
+            )
+        } else {
+            (
+                format!("ベースラインが負になる確率 {}", percent(negative, 0)),
+                format!("広告がないときの{}が負になる想定は、広告を大きく見すぎている。", w.outcome()),
+            )
+        }];
         match spec["model"]["priors"]["roi_m"].as_array().map(Vec::len) {
+            _ if spec["model"]["roi_calibration"].as_array().is_some_and(|p| !p.is_empty()) => notes.push((
+                "一部の期間についての想定".into(),
+                "ROIの想定を、指定した期間の広告だけに置いたチャネルがある。ほかの期間の効果は、そこから計算した。".into(),
+            )),
+            _ if spec["model"]["paid_prior_types"].as_array().is_some_and(|t| t.iter().any(|t| t != "roi")) => {
+                notes.push((
+                    "ROI以外の想定".into(),
+                    "ROIではなく、限界ROI、成果に占める割合、係数のどれかに想定を置いたチャネルがある。".into(),
+                ))
+            }
             None if !w.revenue => {}
             None | Some(1) => notes.push((
                 "広告費が多いほど、想定も大きい".into(),

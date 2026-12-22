@@ -83,15 +83,16 @@ impl Coordinates {
             let pilot = Pilot::new(&model.kpi, control, model.n_times);
             data_wins(model.offsets[GAMMA] + c, mean(&pilot.variances) / n_geos).then_some(pilot)
         });
+        // A limit on the baseline has coordinates of its own for the knots.
+        let use_levels = model.baseline_limit.is_none();
         let mut weights = vec![0.0; model.block(KNOTS).len()];
         for k in &model.knots {
             weights[k.left] += k.left_weight;
             weights[k.right] += 1.0 - k.left_weight;
         }
-        let shares = model
-            .block(KNOTS)
-            .zip(weights)
-            .map(|(i, weight)| if data_wins(i, noise / (n_geos * weight)) { 1.0 / weight } else { 0.0 });
+        let shares = model.block(KNOTS).zip(weights).map(|(i, weight)| {
+            if use_levels && data_wins(i, noise / (n_geos * weight)) { 1.0 / weight } else { 0.0 }
+        });
         Coordinates {
             pilots: pilots.collect(),
             geo_levels: model.n_geos > 1 && model.block(TAU).all(|i| data_wins(i, noise / n_times)),
@@ -143,10 +144,11 @@ impl Model {
             knots[k.left] -= k.left_weight * shares[k.left] * mean;
             knots[k.right] -= (1.0 - k.left_weight) * shares[k.right] * mean;
         }
-        let intercepts = self.intercepts(&knots);
-        expected.chunks_mut(n_times).for_each(|e| add_scaled(e, 1.0, &intercepts));
         theta[self.block(TAU)].copy_from_slice(&tau);
         theta[self.block(KNOTS)].copy_from_slice(&knots);
+        self.place_knots(theta, |_, q, low| low + q.exp());
+        let intercepts = self.intercepts(&theta[self.block(KNOTS)]);
+        expected.chunks_mut(n_times).for_each(|e| add_scaled(e, 1.0, &intercepts));
         (channels, expected)
     }
 

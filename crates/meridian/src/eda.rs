@@ -5,7 +5,7 @@ use serde::Serialize;
 use crate::Result;
 use crate::analysis::{Analyzer, Scope};
 use crate::data::{InputData, mean};
-use crate::model::{Model, ModelSpec, scale_controls, scale_kpi, scale_media};
+use crate::model::{Model, ModelSpec, scale_kpi, scale_media, scale_series};
 use crate::transform::dot;
 
 const MAX_CORRELATION: f64 = 0.999;
@@ -54,7 +54,7 @@ pub struct Part<T> {
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Kpi,
-    /// A control, or the impressions of a channel.
+    /// A control, a non-media treatment, or the impressions of a channel.
     Input,
     Reach,
     Frequency,
@@ -105,7 +105,7 @@ pub struct GeoStatistics {
 #[derive(Debug, Clone, Serialize)]
 pub struct Eda {
     pub findings: Vec<Finding>,
-    /// Channels, as impressions, then controls.
+    /// Channels, as impressions, then controls and non-media treatments.
     pub variables: Vec<String>,
     /// Between `variables`. NaN for a constant variable.
     pub correlation: Vec<Part<Vec<Vec<f64>>>>,
@@ -119,6 +119,8 @@ pub struct Eda {
     pub geo_statistics: Vec<GeoStatistics>,
     pub n_data_points: usize,
     pub n_parameters: usize,
+    /// Their dates.
+    pub knots: Vec<String>,
 }
 
 /// Runs all checks that need no model. For the national view of geo data, pass
@@ -166,8 +168,13 @@ pub fn explore(data: &InputData, spec: &ModelSpec) -> Result<Eda> {
         }
         units.push(raw);
     }
-    names.extend(data.controls.iter().map(|c| c.name.clone()));
-    inputs.extend(scale_controls(data, spec)?);
+    for (series, by_population) in [
+        (&data.controls, &spec.population_scaled_controls),
+        (&data.non_media_treatments, &spec.population_scaled_treatments),
+    ] {
+        names.extend(series.iter().map(|c| c.name.clone()));
+        inputs.extend(scale_series(data, series, by_population)?.into_iter().map(|(x, ..)| x));
+    }
     names.iter().zip(&inputs).for_each(|(name, x)| describe(name, Kind::Input, x));
 
     let mut parts = vec![(None, 0..n_geos * n_times)];
@@ -212,6 +219,7 @@ pub fn explore(data: &InputData, spec: &ModelSpec) -> Result<Eda> {
     let geo_statistics =
         if national { vec![] } else { inputs.iter().enumerate().map(geo_statistics).collect() };
 
+    let knots = spec.knots.choose(data)?.times(n_times, national)?;
     let mut eda = Eda {
         findings: vec![],
         correlation,
@@ -221,14 +229,24 @@ pub fn explore(data: &InputData, spec: &ModelSpec) -> Result<Eda> {
         cost_per_unit,
         geo_statistics,
         n_data_points: n_geos * n_times,
-        n_parameters: n_geos - 1 + spec.knots.weights(n_times, national)?.0 + names.len(),
+        n_parameters: n_geos - 1 + knots.len() + names.len(),
+        knots: knots.into_iter().map(|t| data.times[t].clone()).collect(),
         variables: names,
     };
-    eda.findings = findings(&eda);
+    // The lowest value is the baseline by default, so an unusually low one distorts the effect.
+    let has_low_outlier = |x: &[f64]| x.iter().any(|v| *v < outlier_bounds(x).0);
+    let treatments = data.non_media_treatments.iter();
+    let low_baselines: Vec<&str> = treatments
+        .zip(&inputs[inputs.len() - data.non_media_treatments.len()..])
+        .filter(|(t, _)| !spec.treatment_baselines.contains_key(&t.name))
+        .filter(|(_, x)| x.chunks(n_times).any(has_low_outlier))
+        .map(|(t, _)| t.name.as_str())
+        .collect();
+    eda.findings = findings(&eda, &low_baselines);
     Ok(eda)
 }
 
-fn findings(eda: &Eda) -> Vec<Finding> {
+fn findings(eda: &Eda, low_baselines: &[&str]) -> Vec<Finding> {
     let mut out = vec![];
     let mut add = |check, severity, what: &str, mut items: Vec<String>| {
         items.dedup();
@@ -275,7 +293,7 @@ fn findings(eda: &Eda) -> Vec<Finding> {
 
     for (kind, what) in [
         (Kind::Kpi, "the scaled KPI"),
-        (Kind::Input, "scaled media and controls"),
+        (Kind::Input, "scaled media, controls and treatments"),
         (Kind::Reach, "scaled reach"),
         (Kind::Frequency, "frequency"),
     ] {
@@ -283,7 +301,11 @@ fn findings(eda: &Eda) -> Vec<Finding> {
         let text = |v: &Variability| format!("{} in {}", v.variable, v.geo);
         let constant = of_kind().filter(|v| v.sd_without_outliers < MIN_SD).map(text).collect();
         add(Check::Variability, Severity::Review, &format!("{what}, constant without outliers"), constant);
-        let extreme = of_kind().filter(|v| !v.outliers.is_empty()).map(text).collect();
+        let mut extreme: Vec<String> = of_kind().filter(|v| !v.outliers.is_empty()).map(text).collect();
+        if kind == Kind::Input {
+            let baseline = |name: &&str| format!("the baseline of {name} is as low as its outliers");
+            extreme.extend(low_baselines.iter().map(baseline));
+        }
         add(Check::Outliers, Severity::Review, &format!("outliers in {what}"), extreme);
     }
     let text = |c: &CostPerUnit| format!("{} in {}", c.channel, c.geo);
@@ -311,13 +333,14 @@ pub fn check_priors(model: &Model, n_draws: usize, seed: u64) -> Result<PriorChe
     let scope = Scope { use_kpi: data.revenue_per_kpi.is_none(), ..Default::default() };
     let total = data.revenue_per_kpi.as_ref().map_or_else(|| data.kpi.iter().sum(), |r| dot(&data.kpi, r));
     let paid = analyzer.paid_metrics(&scope, &vec![Default::default(); data.channels.len()])?;
-    let organic = analyzer.organic_metrics(&scope)?;
+    let mut unpaid = analyzer.organic_metrics(&scope)?;
+    unpaid.extend(analyzer.treatment_metrics(&scope)?);
     // The last row of the paid channels is their total.
     let paid = paid[..data.channels.len()].iter().map(|p| (&p.channel, p.incremental_outcome.mean));
-    let organic = organic.iter().map(|o| (&o.channel, o.incremental_outcome.mean));
+    let unpaid = unpaid.iter().map(|o| (&o.channel, o.incremental_outcome.mean));
     Ok(PriorCheck {
         negative_baseline_probability: analyzer.baseline(&scope)?.negative_probability,
-        contributions: paid.chain(organic).map(|(name, outcome)| (name.clone(), outcome / total)).collect(),
+        contributions: paid.chain(unpaid).map(|(name, outcome)| (name.clone(), outcome / total)).collect(),
     })
 }
 

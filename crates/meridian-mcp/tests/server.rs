@@ -178,7 +178,7 @@ fn a_funnel_from_file_to_budget() {
     let home = new_home("funnel");
     let mut server = Server::start(&home);
     let tools = server.request("tools/list", json!({}));
-    assert_eq!(tools["tools"].as_array().unwrap().len(), 13);
+    assert_eq!(tools["tools"].as_array().unwrap().len(), 14);
 
     let files = server.ok("find_csv", json!({}));
     let funnel = |f: &&Value| f["path"].as_str().unwrap().ends_with("geo_full_funnel_data.csv");
@@ -194,6 +194,13 @@ fn a_funnel_from_file_to_budget() {
     let eda = server.ok("run_eda", json!({ "dataset_id": dataset_id, "spec": spec }));
     assert_eq!(eda["models"][1]["model"], "Branded");
     assert!(eda["models"][1]["priors"]["contributions"][0][1].is_number(), "{eda}");
+
+    let experiment = json!({ "estimate": 2, "standard_error": 0.6, "kpi_type": "revenue", "spend": 1000,
+        "start": "2022-06-06", "end": "2022-07-18" });
+    let args = json!({ "dataset_id": dataset_id, "channel": "AwarenessVideo", "experiments": [experiment] });
+    let prior = server.ok("prior_from_experiments", args)["prior"].clone();
+    let with_prior = json!({ "model": { "priors": { "roi_m": [prior] } } });
+    server.ok("run_eda", json!({ "dataset_id": dataset_id, "spec": with_prior }));
 
     let args = json!({ "dataset_id": dataset_id, "name": "First", "spec": spec, "sampling": sampling(40) });
     let run_id = server.ok("fit_model", args.clone())["run_id"].clone();
@@ -226,6 +233,21 @@ fn a_funnel_from_file_to_budget() {
     let spend = |when: &str, m: usize| budget[when][m]["spend"].clone();
     assert_eq!(spend("before", 2), spend("after", 2));
     assert_ne!(spend("before", 0), spend("after", 0));
+    // Of dates to come, by spend alone and for all geos together.
+    let mapping = funnel_mapping();
+    let channels = mapping["channels"].as_array().unwrap();
+    let line = |first: &str, of: &dyn Fn(&Value) -> String| {
+        let rest: Vec<String> = channels.iter().map(of).collect();
+        format!("{first},{}\n", rest.join(","))
+    };
+    let spends = line("time", &|c| c["spend"].as_str().unwrap().into());
+    let plan = home.join("inbox/plan.csv");
+    let rows = ["2030-01-07", "2030-01-14"].map(|date| line(date, &|_| "50000".into()));
+    std::fs::write(&plan, spends + &rows.concat()).unwrap();
+    let args = json!({ "model_id": model_id, "plan_path": plan });
+    let planned = server.ok("optimize_budget", args);
+    assert_eq!(planned["before"][0]["spend"], 100_000, "{planned}");
+    assert!(planned["before"][2]["incremental_outcome"]["mean"].is_number(), "{planned}");
     let both = json!({ "model_id": model_id, "budget": 1, "target_roi": 1 });
     assert_eq!(server.error("optimize_budget", both)["error"], "invalid_input");
 
@@ -308,7 +330,23 @@ fn a_funnel_from_file_to_budget() {
     let db = rusqlite::Connection::open(home.join("meridian.db")).unwrap();
     let count = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
     assert_eq!(count("SELECT count(*) FROM tool_calls WHERE error_kind = 'busy'"), 1);
-    assert_eq!(count("SELECT count(*) FROM tool_calls WHERE tool = 'optimize_budget'"), 3);
+    assert_eq!(count("SELECT count(*) FROM tool_calls WHERE tool = 'optimize_budget'"), 4);
+
+    // One budget over two models. They are of the same data, which is worth a warning.
+    let args = json!({ "dataset_id": dataset_id, "name": "Second", "sampling": sampling(10) });
+    let second = server.ok("fit_model", args)["run_id"].clone();
+    let second = server.wait(&second)["model_id"].clone();
+    let mut args = json!({ "model_id": model_id, "other_model_ids": [second], "bounds": [
+        { "channel": "AwarenessVideo", "max_decrease": 0, "max_increase": 0 }] });
+    let joint = server.ok("optimize_budget", args.clone());
+    let spend = |rows: &Value, m: usize| rows[m]["spend"].as_f64().unwrap();
+    assert_eq!(joint["warnings"].as_array().unwrap().len(), 1, "{joint}");
+    assert_eq!(joint["models"][1]["model"], second);
+    assert_eq!(spend(&joint["before"], 2), spend(&joint["after"], 2));
+    assert_eq!(spend(&joint["after"], 0), 2.0 * spend(&joint["models"][1]["after"], 0));
+    args["other_model_ids"] = json!([model_id]);
+    let twice = server.error("optimize_budget", args);
+    assert!(twice.to_string().contains("given twice"), "{twice}");
 }
 
 #[test]
@@ -364,6 +402,16 @@ fn bad_input_is_explained() {
     let expected = json!([[3, "date"], [3, "sales"], [3, "tv"], [4, "date"], [4, "tv_cost"]]);
     assert_eq!(json!(found), expected, "{result}");
     assert_eq!(server.ok("list_items", json!({ "kind": "projects" }))["items"], json!([]));
+
+    // Without the column of the spend, its total is enough.
+    let path = home.join("inbox/total.csv");
+    std::fs::write(&path, "date,sales,tv\n2024-01-01,10,1\n2024-01-08,12,3\n").unwrap();
+    let mut args = json!({ "project": "Demo", "path": path, "name": "Total", "mapping": mapping });
+    args["mapping"]["channels"][0]["spend"] = json!({ "sum": 8 });
+    let wrong = server.error("register_dataset", args.clone());
+    assert!(wrong.to_string().contains("an object with its `total`"), "{wrong}");
+    args["mapping"]["channels"][0]["spend"] = json!({ "total": 8 });
+    assert_eq!(server.ok("register_dataset", args)["summary"]["total_spend"], 8.0);
 }
 
 #[test]
@@ -416,25 +464,33 @@ fn reports_on_awkward_data() {
     // National with a KPI that is no revenue, and by geo with one.
     for (label, geos, names) in [("national", 1, &names[..5]), ("geo", 3, &names[..])] {
         let columns = names.iter().map(|n| format!("{n}_impression,{n}_spend")).collect::<Vec<_>>().join(",");
-        let mut csv = format!("geo,time,people,sales,price,{columns}\n");
+        let mut csv = format!(
+            "geo,time,people,sales,price,値引き率（全店・会員限定を含む）,event,{columns},frequency\n"
+        );
         for geo in 0..geos {
             for (week, date) in dates.iter().enumerate() {
-                // The third channel never runs in the first weeks.
+                // The third channel never runs in the first weeks, the fourth only in one geo.
                 let noise = |k: usize| ((week * 7919 + geo * 104_729 + k * 1299) % 997) as f64 / 997.0;
                 let sales: f64 = 5e5 * (geo + 2) as f64 * (1.0 + noise(99));
-                csv += &format!("g{geo},{date},{},{sales},0.9", 1_000_000 * (geo + 1));
+                let (discount, event) = (0.3 * noise(7), 5.0 - 10.0 * noise(8));
+                csv += &format!("g{geo},{date},{},{sales},0.9,{discount},{event}", 1_000_000 * (geo + 1));
                 for k in 0..names.len() {
-                    let media = if k == 2 && week < 9 { 0.0 } else { 1e6 * noise(k) / (k + 1) as f64 };
-                    csv += &format!(",{media},{}", media * (0.01 + 0.001 * noise(k + 50)));
+                    let is_off = (k == 2 && week < 9) || (k == 3 && geos > 1 && geo != 1);
+                    let media = if is_off { 0.0 } else { 1e6 * noise(k) / (k + 1) as f64 };
+                    // In another geo, the fourth only has costs.
+                    let fee = if k == 3 && geos > 1 && geo == 0 { 100.0 } else { 0.0 };
+                    csv += &format!(",{media},{}", fee + media * (0.01 + 0.001 * noise(k + 50)));
                 }
-                csv.push('\n');
+                csv += &format!(",{}\n", 1.0 + 4.0 * noise(20));
             }
         }
         let path = home.join(format!("inbox/{label}.csv"));
         std::fs::write(&path, csv).unwrap();
-        let channels: Vec<_> = names.iter().map(|n| channel(n)).collect();
+        let mut channels: Vec<_> = names.iter().map(|n| channel(n)).collect();
+        channels[3]["frequency"] = json!("frequency");
         let mut mapping =
             json!({ "time": "time", "kpi": "sales", "kpi_type": "non_revenue", "channels": channels });
+        mapping["non_media_treatments"] = json!(["値引き率（全店・会員限定を含む）", "event"]);
         if geos > 1 {
             mapping["geo"] = json!("geo");
             mapping["population"] = json!("people");
@@ -442,7 +498,24 @@ fn reports_on_awkward_data() {
         }
         let args = json!({ "project": "Demo", "path": path, "name": label.repeat(20), "mapping": mapping });
         let dataset_id = server.ok("register_dataset", args)["dataset_id"].clone();
-        let spec = json!({ "model": { "knots": { "count": 4 } } });
+        let holdout = match geos {
+            1 => json!({ "periods": [{ "start": dates[50] }] }),
+            _ => json!({ "random": { "ratio": 0.2, "balanced": true } }),
+        };
+        let baselines = json!({ "event": { "value": 0.5 } });
+        let mut model =
+            json!({ "knots": { "count": 4 }, "treatment_baselines": baselines, "holdout": holdout });
+        if geos > 1 {
+            model["roi_calibration"] =
+                json!([{ "channels": [names[1]], "start": dates[10], "end": dates[30] }]);
+            model["changepoints"] = json!({ &names[0]: [dates[25]] });
+        } else {
+            model["knots"] = json!("automatic");
+            model["positive_total_baseline"] = json!(true);
+            model["paid_prior_types"] = json!(["contribution"]);
+            model["treatment_prior_types"] = json!(["coefficient"]);
+        }
+        let spec = json!({ "model": model });
         let args = json!({ "dataset_id": dataset_id, "spec": spec, "currency": "円" });
         let eda = server.ok("create_eda_report", args.clone());
         assert!(eda["n_pages"].as_u64().unwrap() >= 7, "{eda}");
@@ -452,11 +525,56 @@ fn reports_on_awkward_data() {
         let args = json!({ "dataset_id": dataset_id, "name": label, "spec": spec, "sampling": sampling(20) });
         let run_id = server.ok("fit_model", args)["run_id"].clone();
         let model_id = server.wait(&run_id)["model_id"].clone();
+        let channels = server.ok("get_results", json!({ "model_id": model_id, "kind": "channels" }));
+        assert_eq!(channels["treatments"][1]["channel"], "event", "{channels}");
+        let series = server.ok("get_results", json!({ "model_id": model_id, "kind": "time_series" }));
+        let accuracy = &series["accuracy"];
+        assert!(accuracy["holdout"]["test"]["geo"]["wmape"].is_number(), "{accuracy}");
+        assert!(accuracy["national"]["mape"].is_number(), "{accuracy}");
         let args = json!({ "model_id": model_id, "optimize": {}, "currency": "円" });
         let report = server.ok("create_report", args);
         assert!(std::fs::read(report["pptx_path"].as_str().unwrap()).unwrap().starts_with(b"PK"));
+        let html = |report: &Value| std::fs::read_to_string(report["path"].as_str().unwrap()).unwrap();
+        assert!(html(&report).contains("学習から外したデータでのずれ"));
+        if geos == 1 {
+            // Without the held-out weeks.
+            let args = json!({ "model_id": model_id, "period": { "end": dates[40] } });
+            let report = server.ok("create_report", args);
+            assert!(!html(&report).contains("学習から外したデータでのずれ"));
+            let args = json!({ "dataset_id": dataset_id, "name": "Second", "sampling": sampling(10) });
+            let second = server.ok("fit_model", args)["run_id"].clone();
+            let second = server.wait(&second)["model_id"].clone();
+            let args = json!({ "model_id": model_id, "other_model_ids": [second] });
+            let joint = server.ok("optimize_budget", args);
+            assert_eq!(joint["warnings"].as_array().unwrap().len(), 1, "{joint}");
+        } else {
+            assert!(!html(&report).contains("対象は20"));
+            let period = json!({ "start": dates[30], "end": dates[50] });
+            let args =
+                json!({ "model_id": model_id, "geos": ["g0", "g2"], "optimize": { "period": period } });
+            let report = html(&server.ok("create_report", args));
+            assert!(report.contains("3地域のうち2地域（g0、g2）"));
+            assert!(report.contains("対象は2021年8月23日〜2022年1月10日。"));
+            for (geos, n_channels) in [(json!(["g0"]), 0), (json!(["g0", "g1"]), 1)] {
+                let args = json!({ "model_id": model_id, "geos": geos, "kind": "frequency" });
+                let frequency = server.ok("get_results", args);
+                assert_eq!(frequency["channels"].as_array().unwrap().len(), n_channels, "{frequency}");
+            }
+            let args = json!({ "model_id": model_id, "geos": ["g1"], "optimize": { "geos": ["g0"] } });
+            assert_eq!(server.error("create_report", args)["error"], "invalid_input");
+            let args = json!({ "model_id": model_id, "geos": ["g0"], "kind": "channels" });
+            let spend = &server.ok("get_results", args)["paid"][0]["spend"];
+            assert!(spend.as_f64() < channels["paid"][0]["spend"].as_f64(), "{spend}");
+            let budget = server.ok("optimize_budget", json!({ "model_id": model_id, "geos": ["g0"] }));
+            assert!(budget["frequency"][3].is_null(), "{budget}");
+            // The optimizer rounds spend.
+            let before = &budget["before"][0]["spend"];
+            assert!((before.as_f64().unwrap() / spend.as_f64().unwrap() - 1.0).abs() < 0.01, "{before}");
+            let args = json!({ "model_id": model_id, "geos": ["g9"], "kind": "channels" });
+            server.error("get_results", args);
+        }
     }
     let reports = server.ok("list_items", json!({ "kind": "reports" }));
     let on_data = reports["items"].as_array().unwrap().iter().filter(|r| r["dataset_id"].is_string());
-    assert_eq!((on_data.count(), reports["items"].as_array().unwrap().len()), (2, 4));
+    assert_eq!((on_data.count(), reports["items"].as_array().unwrap().len()), (2, 6));
 }

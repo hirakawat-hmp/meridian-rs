@@ -1,16 +1,23 @@
 //! Checks analysis and optimization against Meridian 2.3.0. See `reference/analysis.py`.
 
-use meridian::analysis::{Analyzer, PaidMetrics, Scenario, Scope, Stat};
-use meridian::health::{Check, review};
-use meridian::model::{MediaEffects, Model, ModelSpec};
-use meridian::optimize::{Goal, Options, optimize};
+use meridian::analysis::{
+    Analyzer, ChangingEffect, OrganicMetrics, PaidMetrics, Scenario, Scope, SpendOutcome, Stat,
+};
+use meridian::data::Channel;
+use meridian::health::{Check, Status, review};
+use meridian::holdout::{HeldOutPeriod, Holdout};
+use meridian::model::{MediaEffects, Model, ModelSpec, PriorType};
+use meridian::optimize::{Goal, ModelShare, Optimization, Options, optimize, optimize_together};
+use meridian::plan::Plan;
 use meridian::prior::Prior;
 use meridian::sample::ChainDraws;
 use meridian::transform::{Decay, Knots};
 use serde_json::Value;
 
 mod sample_data;
-use sample_data::{load, load_frequency, load_funnel};
+use sample_data::{
+    changepoints, holdout, load, load_frequency, load_funnel, load_treatments, set_treatment_options,
+};
 
 const MEDIATOR: &str = "BrandedGQV_control";
 
@@ -44,10 +51,15 @@ fn chains(model: &Model, chains: &Value) -> Vec<ChainDraws> {
 
 #[track_caller]
 fn check(what: &str, ours: &[f64], theirs: &Value) {
+    check_within(what, ours, theirs, 1e-7);
+}
+
+#[track_caller]
+fn check_within(what: &str, ours: &[f64], theirs: &Value, tolerance: f64) {
     let theirs = flat(theirs);
     assert_eq!(ours.len(), theirs.len(), "{what}");
     for (i, (a, b)) in ours.iter().zip(&theirs).enumerate() {
-        let same = (a - b).abs() <= 1e-7 * b.abs().max(1e-6) || (a.is_nan() && b.is_nan());
+        let same = (a - b).abs() <= tolerance * b.abs().max(1e-6) || (a.is_nan() && b.is_nan());
         assert!(same, "{what}[{i}] is {a}, expected {b}");
     }
 }
@@ -80,15 +92,18 @@ fn check_analysis(name: &str, a: &Analyzer, scope: &Scope, expected: &Value) {
     number("pct_of_impressions", &|p| p.pct_of_impressions);
     number("cpm", &|p| p.cpm);
 
-    if let Some(expected) = expected.get("organic") {
-        let organic = a.organic_metrics(scope).unwrap();
-        let outcome = list(organic.iter().map(|o| o.incremental_outcome));
-        check("organic outcome", &outcome, &expected["incremental_outcome"]);
-        let share = list(organic.iter().map(|o| o.pct_of_contribution));
-        check("organic share", &share, &expected["pct_of_contribution"]);
-        let effectiveness = list(organic.iter().map(|o| o.effectiveness));
-        check("organic effectiveness", &effectiveness, &expected["effectiveness"]);
-    }
+    let unpaid = |key: &str, ours: Vec<OrganicMetrics>| {
+        let Some(expected) = expected.get(key) else { return assert!(ours.is_empty()) };
+        for (what, stat) in [
+            ("incremental_outcome", (|o| o.incremental_outcome) as fn(&OrganicMetrics) -> Stat),
+            ("pct_of_contribution", |o| o.pct_of_contribution),
+            ("effectiveness", |o| o.effectiveness),
+        ] {
+            check(&format!("{name} {key} {what}"), &list(ours.iter().map(stat)), &expected[what]);
+        }
+    };
+    unpaid("organic", a.organic_metrics(scope).unwrap());
+    unpaid("treatments", a.treatment_metrics(scope).unwrap());
 
     let baseline = a.baseline(scope).unwrap();
     check("baseline", &list([baseline.outcome]), &expected["baseline"]["baseline_outcome"]);
@@ -130,13 +145,17 @@ fn check_analysis(name: &str, a: &Analyzer, scope: &Scope, expected: &Value) {
     ] {
         let options = Options { goal, scope: scope.clone(), ..Default::default() };
         let result = optimize(a, &options).unwrap();
-        for (when, metrics) in [("before", &result.before), ("after", &result.after)] {
-            let (metrics, expected) = (&metrics[..n_paid], &expected["optimize"][key][when]);
-            let what = format!("{name} {key} {when}");
-            check(&what, &metrics.iter().map(|m| m.spend).collect::<Vec<_>>(), &expected["spend"]);
-            check(&what, &list(metrics.iter().map(|m| m.incremental_outcome)), &expected["outcome"]);
-            check(&what, &list(metrics.iter().map(|m| m.roi)), &expected["roi"]);
-        }
+        check_budget(&format!("{name} {key}"), &result, &expected["optimize"][key]);
+    }
+}
+
+fn check_budget(name: &str, result: &Optimization, expected: &Value) {
+    for (when, metrics) in [("before", &result.before), ("after", &result.after)] {
+        let (metrics, expected) = (&metrics[..metrics.len() - 1], &expected[when]);
+        let what = format!("{name} {when}");
+        check(&what, &metrics.iter().map(|m| m.spend).collect::<Vec<_>>(), &expected["spend"]);
+        check(&what, &list(metrics.iter().map(|m| m.incremental_outcome)), &expected["outcome"]);
+        check(&what, &list(metrics.iter().map(|m| m.roi)), &expected["roi"]);
     }
 }
 
@@ -178,8 +197,10 @@ fn check_health(a: &Analyzer, expected: &Value) {
     check("health score", &[health.score], &expected["score"]);
 
     let accuracy = a.predictive_accuracy(&Scope::default()).unwrap();
-    let ours = [accuracy.geo, accuracy.national].map(|a| [a.r_squared, a.mape, a.wmape]);
-    check("accuracy", ours.as_flattened(), &expected["accuracy"]);
+    let fits = std::iter::once(accuracy.all).chain(accuracy.holdout.iter().flat_map(|h| [h.train, h.test]));
+    let ours: Vec<f64> =
+        fits.flat_map(|f| [f.geo, f.national]).flat_map(|a| [a.r_squared, a.mape, a.wmape]).collect();
+    check("accuracy", &ours, &expected["accuracy"]);
     let series = a.time_series(&Scope::default()).unwrap();
     let ours: Vec<f64> =
         series.iter().flat_map(|p| [p.expected.mean, p.expected.ci_low, p.expected.ci_high]).collect();
@@ -254,6 +275,199 @@ fn single_model_matches_meridian() {
 }
 
 #[test]
+fn treatments_match_meridian() {
+    let expected = &reference()["treatments"];
+    let mut spec = ModelSpec { knots: Knots::Count(10), ..Default::default() };
+    set_treatment_options(&mut spec);
+    let model = Model::new(&load_treatments(true, 5, 2), &spec).unwrap();
+    let draws = chains(&model, &expected["draws"][0]);
+    let date = |i: usize| expected["times"][i].as_str().map(String::from);
+    let geos = Some(vec!["Geo3".into(), "Geo17".into()]);
+    let scope = Scope { geos, start: date(0), end: date(1), ..Default::default() };
+    let a = Analyzer::new(&model, &draws).unwrap();
+    check_analysis("treatments", &a, &scope, expected);
+}
+
+#[test]
+fn changepoints_match_meridian() {
+    let expected = &reference()["changepoints"];
+    let by_channel: &[(&str, &[&str])] =
+        &[("Channel1", &["2021-09-06", "2023-01-02"]), ("Channel3", &["2022-02-07"])];
+    let spec =
+        ModelSpec { knots: Knots::Count(10), changepoints: changepoints(by_channel), ..Default::default() };
+    let model = Model::new(&load(true, true, 5), &spec).unwrap();
+    let draws = chains(&model, &expected["draws"][0]);
+    let date = |i: usize| expected["times"][i].as_str().map(String::from);
+    let scope = Scope { start: date(0), end: date(1), ..Default::default() };
+    let a = Analyzer::new(&model, &draws).unwrap();
+    // Budgets are of the latest effect, and the rest is of that of each date.
+    check_analysis("changepoints", &a, &scope, expected);
+    check_health(&a, &expected["health"]);
+    for (key, effect) in
+        [("history", ChangingEffect::History), ("on", ChangingEffect::On("2021-09-06".into()))]
+    {
+        let options = Options { effect, scope: scope.clone(), ..Default::default() };
+        check_budget(key, &optimize(&a, &options).unwrap(), &expected["effects"][key]);
+    }
+}
+
+/// The reference's `plan`.
+#[test]
+fn plan_matches_meridian() {
+    let expected = &reference()["plan"];
+    let changes = changepoints(&[("Channel1", &["2023-01-02"])]);
+    let spec = ModelSpec { knots: Knots::Count(10), changepoints: changes, ..Default::default() };
+    let data = load_frequency(false);
+    let model = Model::new(&data, &spec).unwrap();
+    let draws = chains(&model, &expected["draws"][0]);
+    let part = |x: &[f64], scale: f64| -> Vec<f64> {
+        x.chunks(data.times.len()).flat_map(|geo| geo[40..60].iter().map(move |x| x * scale)).collect()
+    };
+    let scales = [(1.5, 1.2), (0.5, 0.6), (1.0, 1.1), (2.0, 1.5)];
+    let plan = Plan {
+        times: serde_json::from_value(expected["times"].clone()).unwrap(),
+        channels: (data.channels.iter().zip(scales))
+            .map(|(c, (media, spend))| Channel {
+                name: c.name.clone(),
+                media: part(&c.media, media),
+                frequency: c.frequency.as_ref().map(|f| part(f, 0.8)),
+                spend: part(&c.spend, spend),
+            })
+            .collect(),
+        revenue_per_kpi: data.revenue_per_kpi.as_ref().map(|r| part(r, 1.1)),
+    };
+    let a = Analyzer::new(&model, &draws).unwrap();
+    let best = Options {
+        scope: Scope { start: Some(plan.times[4].clone()), ..Default::default() },
+        plan: Some(plan),
+        ..Default::default()
+    };
+    let planned = Options {
+        goal: Goal::FixedBudget(Some(1e5)),
+        scope: Scope { geos: Some(vec!["Geo3".into(), "Geo17".into()]), ..Default::default() },
+        optimize_frequency: false,
+        ..best.clone()
+    };
+    for (key, options) in [("best_frequency", &best), ("planned_frequency", &planned)] {
+        check_budget(key, &optimize(&a, options).unwrap(), &expected["optimize"][key]);
+    }
+    let history = Options { effect: ChangingEffect::History, ..best };
+    assert!(optimize(&a, &history).unwrap_err().to_string().contains("no effect of the past"));
+}
+
+/// The reference's `several`. Meridian reads outcomes from lines between points of the curves.
+#[test]
+fn budget_over_models_matches_meridian() {
+    let expected = &reference()["several"];
+    let spec = ModelSpec { knots: Knots::Count(10), ..Default::default() };
+    let fitted = [false, true, false].iter().zip(expected["draws"].as_array().unwrap());
+    let fitted: Vec<_> = fitted
+        .map(|(organic, draws)| {
+            let model = Model::new(&load_frequency(*organic), &spec).unwrap();
+            let draws = chains(&model, draws);
+            (model, draws)
+        })
+        .collect();
+    let analyzers = fitted.iter().map(|(model, draws)| Analyzer::new(model, draws).unwrap());
+    let mut models: Vec<_> = ["A", "B", "C"].map(String::from).into_iter().zip(analyzers).collect();
+
+    let date = |i: usize| expected["times"][i].as_str().map(String::from);
+    let part = Scope { start: date(0), end: date(1), ..Default::default() };
+    let past = Options { optimize_frequency: false, ..Default::default() };
+    let budget = Options { goal: Goal::FixedBudget(Some(8e7)), scope: part.clone(), ..past.clone() };
+    let limit = Some(vec![0.3]);
+    let roi =
+        Options { goal: Goal::TargetRoi(3.5), max_decrease: limit.clone(), max_increase: limit, ..past };
+    let best = Options { scope: part, max_frequency: Some(6.0), ..Default::default() };
+    for (key, options) in [("budget", &budget), ("roi", &roi), ("best_frequency", &best)] {
+        let result = optimize_together(&models, options).unwrap();
+        for (when, rows) in [("before", &result.before), ("after", &result.after)] {
+            let theirs = &expected["optimize"][key][when];
+            let names: Vec<_> = rows.iter().map(|r| r.channel.as_str()).collect();
+            assert_eq!(serde_json::json!(names[..4]), theirs["channels"]);
+            let same = |field: &str, ours: Vec<f64>, tolerance: f64| {
+                check_within(&format!("{key} {when} {field}"), &ours, &theirs[field], tolerance);
+            };
+            let rows = &rows[..4];
+            same("spend", rows.iter().map(|r| r.spend).collect(), 1e-9);
+            let of_model = |row: fn(&SpendOutcome) -> f64| -> Vec<f64> {
+                let in_model = |m: &ModelShare, name: &str| {
+                    let rows = if when == "before" { &m.before } else { &m.after };
+                    rows.iter().find(|r| r.channel == name).map_or(0.0, row)
+                };
+                result.models.iter().flat_map(|m| names[..4].iter().map(move |n| in_model(m, n))).collect()
+            };
+            same("model_spend", of_model(|r| r.spend), 1e-9);
+            // Meridian's has the best frequency before the optimization too.
+            if (key, when) != ("best_frequency", "before") {
+                same("incremental_outcome", rows.iter().map(|r| r.incremental_outcome).collect(), 1e-6);
+                same("roi", rows.iter().map(|r| r.roi).collect(), 1e-6);
+                same("mroi", rows.iter().map(|r| r.mroi.unwrap()).collect(), 1e-4);
+                same("model_outcome", of_model(|r| r.incremental_outcome.mean), 1e-6);
+            }
+        }
+    }
+
+    let other = Model::new(&load(true, true, 0), &spec).unwrap();
+    let draws =
+        vec![ChainDraws { draws: vec![other.constrain(&vec![0.0; other.dim()])], ..Default::default() }];
+    models[1] = ("D".into(), Analyzer::new(&other, &draws).unwrap());
+    let error = optimize_together(&models, &budget).unwrap_err().to_string();
+    assert!(error.contains("`Channel3` has a frequency in only some"), "{error}");
+}
+
+#[test]
+fn holdout_matches_meridian() {
+    let expected = &reference()["holdout"];
+    let spec = ModelSpec { knots: Knots::Count(10), holdout: Some(holdout()), ..Default::default() };
+    let model = Model::new(&load(true, true, 0), &spec).unwrap();
+    let draws = chains(&model, &expected["draws"][0]);
+    check_health(&Analyzer::new(&model, &draws).unwrap(), &expected["health"]);
+}
+
+/// Only the channels with an ROI prior have ROI checks.
+#[test]
+fn health_with_other_priors_matches_meridian() {
+    let expected = &reference()["prior_types"];
+    let (roi, mroi) = (PriorType::Roi, PriorType::Mroi);
+    let types = vec![roi, roi, roi, mroi];
+    let mut spec = ModelSpec { knots: Knots::Count(10), paid_prior_types: types, ..Default::default() };
+    let prior = |mu| Prior::LogNormal { mu, sigma: 0.3 };
+    spec.priors.roi_m = Some([-3.0, 0.2, 3.0, 0.2].map(prior).into());
+    let model = Model::new(&load_frequency(false), &spec).unwrap();
+    let draws = chains(&model, &expected["draws"][0]);
+    check_health(&Analyzer::new(&model, &draws).unwrap(), &expected["health"]);
+}
+
+#[test]
+fn rejects_a_holdout_that_does_not_fit() {
+    let data = load(true, true, 0);
+    let error = |holdout| {
+        let spec = ModelSpec { holdout: Some(holdout), ..Default::default() };
+        Model::new(&data, &spec).err().unwrap().to_string()
+    };
+    let period = |geo: Option<&str>, start: Option<&str>, end: Option<&str>| {
+        let geos = geo.map(|g| vec![g.to_string()]);
+        Holdout::Periods(vec![HeldOutPeriod { geos, start: start.map(Into::into), end: end.map(Into::into) }])
+    };
+    let random = |ratio| Holdout::Random { ratio, seed: 0, balanced: false };
+    for (holdout, message) in [
+        (Holdout::Periods(vec![]), "no periods"),
+        (period(None, None, None), "nothing to fit"),
+        (period(Some("Geo99"), None, None), "`Geo99`"),
+        // Between two dates of the data.
+        (period(None, Some("2021-03-02"), None), "`2021-03-02`"),
+        (period(None, Some("2021-08-30"), Some("2021-03-01")), "ends before it starts"),
+        (random(0.001), "holds out nothing"),
+        (random(1.0), "between 0 and 1"),
+        (random(f64::NAN), "between 0 and 1"),
+    ] {
+        let error = error(holdout);
+        assert!(error.contains(message), "{error}");
+    }
+}
+
+#[test]
 fn frequency_matches_meridian() {
     let expected = &reference()["frequency"];
     let spec = ModelSpec { knots: Knots::Count(10), ..Default::default() };
@@ -280,6 +494,22 @@ fn frequency_matches_meridian() {
         ("optimized_cpik", vec![best.cpik]),
     ] {
         check(key, &list(stats), &expected[key]);
+    }
+}
+
+/// Meridian gives REVIEW without channels then. Without revenue it leaves the check out.
+#[test]
+fn a_model_without_controls_is_to_review() {
+    for (revenue, expected) in [(true, Some(Status::Review)), (false, None)] {
+        let mut data = load(true, revenue, 0);
+        data.controls.clear();
+        let model = Model::new(&data, &ModelSpec { knots: Knots::Count(3), ..Default::default() }).unwrap();
+        let draws: Vec<_> = (0..4).map(|i| model.constrain(&vec![0.1 * i as f64; model.dim()])).collect();
+        let chains = [ChainDraws { draws, ..Default::default() }];
+        let health = review(&Analyzer::new(&model, &chains).unwrap()).unwrap();
+        let bias = health.checks.iter().find(|c| c.check == Check::PotentialBias);
+        assert_eq!(bias.map(|c| c.status), expected);
+        assert!(bias.is_none_or(|c| c.channels.is_empty() && c.value.is_none()));
     }
 }
 

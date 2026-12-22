@@ -92,6 +92,7 @@ pub struct Explored {
     pub findings: Vec<Finding>,
     pub n_data_points: usize,
     pub n_parameters: usize,
+    pub n_knots: usize,
     pub priors: Option<Priors>,
     pub variables: Vec<String>,
     pub correlation: Vec<Vec<Option<f64>>>,
@@ -111,6 +112,8 @@ pub struct Words {
     pub columns: Columns,
     pub revenue: bool,
     pub geos: usize,
+    /// Those of the results, if not all.
+    pub chosen_geos: Vec<String>,
     /// Those of the report.
     pub dates: Vec<String>,
 }
@@ -229,7 +232,11 @@ impl Words {
         }
     }
     pub fn place(&self) -> String {
-        if self.columns.geo.is_none() { "全国".into() } else { format!("{}地域", self.geos) }
+        match self.chosen_geos.len() {
+            _ if self.columns.geo.is_none() => "全国".into(),
+            0 => format!("{}地域", self.geos),
+            n => format!("{}地域のうち{n}地域", self.geos),
+        }
     }
     pub fn period(&self) -> String {
         match (self.dates.first(), self.dates.last()) {
@@ -246,12 +253,16 @@ impl Words {
             parts.iter().flatten().map(|p| p.as_str()).collect::<Vec<_>>().join("、")
         };
         for x in &c.channels {
-            out.push(vec![self.name(&x.name), join(&[Some(&x.media), x.frequency.as_ref(), Some(&x.spend)])]);
+            let total = "広告費は合計だけを入力".to_string();
+            let spend = x.spend.name().unwrap_or(&total);
+            out.push(vec![self.name(&x.name), join(&[Some(&x.media), x.frequency.as_ref(), Some(spend)])]);
         }
         for x in &c.organic_media {
             let columns = join(&[Some(&x.media), x.frequency.as_ref()]);
             out.push(vec![format!("{}（費用なし）", self.name(&x.name)), columns]);
         }
+        let treatments = c.non_media_treatments.iter();
+        out.extend(treatments.map(|x| vec![format!("{}（施策）", self.name(x)), x.clone()]));
         out.extend(c.controls.iter().map(|x| vec![format!("{}（外部要因）", self.name(x)), x.clone()]));
         out.extend(c.population.iter().map(|p| vec!["人口".into(), p.clone()]));
         out
@@ -499,7 +510,7 @@ fn to_check(e: &Explored, w: &Words) -> Vec<(String, String)> {
         add(format!("{}：外れ値が{count}", w.kpi()), body);
     }
     if e.outliers.iter().any(|o| o.kind != "kpi" && o.count() > 0) {
-        let body = "配信量や外部要因に、入力の誤りがないか。なければ、そのまま使ってよい。";
+        let body = "配信量などに、入力の誤りがないか。なければ、そのまま使ってよい。";
         add("ほかの項目の外れ値".into(), body.into());
     }
     let n: usize = e.cost_per_unit.iter().map(|c| c.n_outliers).sum();

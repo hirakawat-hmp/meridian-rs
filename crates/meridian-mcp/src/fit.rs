@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use meridian::analysis::{Analyzer, Scope};
-use meridian::data::{InputData, OrganicChannel, Series};
+use meridian::data::{Columns, InputData, OrganicChannel, Series};
 use meridian::health::{Check, Status, review};
 use meridian::model::{Model, ModelSpec};
 use meridian::sample::{ChainDraws, SampleSettings, sample_posterior_while};
@@ -57,6 +57,9 @@ impl Models {
         let mut main = spec.model.clone();
         let mediator = match &spec.full_funnel {
             Some(funnel) => {
+                if !main.changepoints.is_empty() || !funnel.model.changepoints.is_empty() {
+                    return Err(Error::invalid("a full-funnel model cannot have changepoints"));
+                }
                 if !main.unsaturated_channels.contains(&funnel.mediator) {
                     main.unsaturated_channels.push(funnel.mediator.clone());
                 }
@@ -89,6 +92,8 @@ pub fn mediator_data(data: &InputData, funnel: &FullFunnel) -> Result<InputData>
         controls: pick(&data.controls, &funnel.controls, |c: &Series| &c.name)?,
         channels: pick(&data.channels, &funnel.channels, |c| &c.name)?,
         organic_media: vec![],
+        // shortcut: only the KPI has treatments, until someone needs them for the mediator too.
+        non_media_treatments: vec![],
         ..data.clone()
     })
 }
@@ -189,7 +194,8 @@ fn fit(store: &Store, id: &str, cancelled: &Arc<AtomicBool>) -> Result<()> {
     let read = |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?));
     let (dataset_id, spec, sampling): (String, String, String) = store.find("run", sql, id, read)?;
     let (spec, sampling) = (from_json::<Spec>(&spec)?, from_json::<SampleSettings>(&sampling)?);
-    let models = Models::new(&Dataset::load(store, &dataset_id)?.data()?, &spec)?;
+    let dataset = Dataset::load(store, &dataset_id)?;
+    let models = Models::new(&dataset.data()?, &spec)?;
 
     let done = Arc::new(AtomicUsize::new(0));
     // Ends with the process.
@@ -222,7 +228,7 @@ fn fit(store: &Store, id: &str, cancelled: &Arc<AtomicBool>) -> Result<()> {
     phase("sampling")?;
     let chains = sample_posterior_while(&models.main, &sampling, &go_on)?;
     phase("summarizing")?;
-    let fitted = Fitted { model: models.main, chains, mediator };
+    let fitted = Fitted { mapping: dataset.mapping, model: models.main, chains, mediator };
     let summary = fitted.summary()?;
     let file =
         ModelFile { chains: fitted.chains, mediator_chains: fitted.mediator.map(|(_, _, chains)| chains) };
@@ -255,6 +261,8 @@ struct ModelFile {
 }
 
 pub struct Fitted {
+    /// Of its dataset.
+    pub mapping: Columns,
     pub model: Model,
     pub chains: Vec<ChainDraws>,
     pub mediator: Option<(String, Model, Vec<ChainDraws>)>,
@@ -266,10 +274,11 @@ impl Fitted {
                    FROM models m JOIN runs r ON r.id = m.run_id WHERE m.id = ?1";
         let read = |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?));
         let (file, dataset_id, spec): (String, String, String) = store.find("model", sql, model_id, read)?;
-        let models = Models::new(&Dataset::load(store, &dataset_id)?.data()?, &from_json(&spec)?)?;
+        let dataset = Dataset::load(store, &dataset_id)?;
+        let models = Models::new(&dataset.data()?, &from_json(&spec)?)?;
         let file: ModelFile = serde_json::from_slice(&fs::read(store.home.join(file))?)?;
         let mediator = models.mediator.zip(file.mediator_chains).map(|((n, m), chains)| (n, m, chains));
-        Ok(Fitted { model: models.main, chains: file.chains, mediator })
+        Ok(Fitted { mapping: dataset.mapping, model: models.main, chains: file.chains, mediator })
     }
 
     /// Of the whole funnel, if there is one.
@@ -310,6 +319,9 @@ impl Fitted {
                     Check::RoiConsistency => "the ROI of some channels is in the tail of its prior",
                     Check::ImplausibleRoi => "the ROI of some channels is implausible for their spend",
                     Check::HighVariance => "the ROI of some channels with much spend is very uncertain",
+                    Check::PotentialBias if check.channels.is_empty() => {
+                        "there are no controls: a confounder may be missing"
+                    }
                     Check::PotentialBias => {
                         "some channels correlate with no control: a confounder may be missing"
                     }

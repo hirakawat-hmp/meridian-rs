@@ -2,12 +2,15 @@
 //! of the parameters times the Jacobian, here from finite differences.
 
 use meridian::data::InputData;
-use meridian::model::{Model, ModelSpec};
+use meridian::holdout::Holdout;
+use meridian::model::{CalibrationPeriod, MediaEffects, Model, ModelSpec, PriorType};
 use meridian::prior::Prior;
 use meridian::transform::Knots;
 
 mod sample_data;
-use sample_data::{load, load_frequency, load_funnel};
+use sample_data::{
+    changepoints, holdout, load, load_frequency, load_funnel, load_treatments, set_treatment_options,
+};
 
 fn ln_det(mut a: Vec<Vec<f64>>) -> f64 {
     let mut ln_det = 0.0;
@@ -77,4 +80,50 @@ fn the_posterior_is_unchanged() {
         s.priors.knot_values[4] = Prior::Fixed(0.3);
         s.priors.knot_values[6] = Prior::HalfNormal { sd: 1.0 };
     });
+    check("treatment", &load_treatments(true, 0, 1), |_| ());
+    check("national treatment", &load_treatments(false, 0, 1), |_| ());
+    check("treatment options", &load_treatments(true, 0, 2), set_treatment_options);
+    check("holdout", &geo, |s| s.holdout = Some(holdout()));
+    check("random holdout", &geo, |s| {
+        s.holdout = Some(Holdout::Random { ratio: 0.2, seed: 0, balanced: true });
+    });
+    check("calibration", &geo, |s| {
+        s.roi_calibration =
+            vec![CalibrationPeriod { start: Some("2022-01-03".into()), ..Default::default() }];
+    });
+    check("mroi and contribution", &geo, |s| {
+        let (mroi, contribution) = (PriorType::Mroi, PriorType::Contribution);
+        s.paid_prior_types = vec![mroi, contribution, contribution, mroi];
+    });
+    check("coefficient", &load_treatments(true, 0, 1), |s| {
+        s.paid_prior_types = vec![PriorType::Coefficient];
+        s.treatment_prior_types = vec![PriorType::Coefficient];
+    });
+    for effects in [MediaEffects::LogNormal, MediaEffects::Normal] {
+        check("changepoints", &geo, |s| {
+            s.changepoints = changepoints(&[("Channel1", &["2022-01-03", "2023-01-02"])]);
+            s.changepoint_effects = effects;
+        });
+    }
+    check("automatic knots", &geo, |s| s.knots = Knots::Automatic);
+    check("positive baseline", &load_treatments(true, 0, 1), |s| s.positive_total_baseline = true);
+}
+
+/// Where the prior says more than the data, or has bounds, the sampler moves the parameter itself.
+#[test]
+fn some_parameters_stand_for_themselves() {
+    let narrow = Prior::Normal { mean: 0.0, sd: 0.001 };
+    let mut spec = ModelSpec { knots: Knots::Count(3), ..Default::default() };
+    spec.priors.tau_g_excl_baseline = vec![narrow];
+    spec.priors.gamma_c = vec![narrow, Prior::HalfNormal { sd: 1.0 }];
+    spec.priors.knot_values =
+        vec![narrow, Prior::HalfNormal { sd: 1.0 }, Prior::Uniform { low: -1.0, high: 1.0 }];
+    let model = Model::new(&load(true, true, 0), &spec).unwrap();
+    let at_0 = model.constrain(&vec![0.0; model.dim()]);
+    for i in 0..model.dim() {
+        let mut q = vec![0.0; model.dim()];
+        q[i] = 1.0;
+        let moved = model.constrain(&q).iter().zip(&at_0).filter(|(a, b)| a != b).count();
+        assert_eq!(moved, 1);
+    }
 }

@@ -70,7 +70,8 @@ anything else.
 *   If there is a brand metric that media drives and that drives the KPI, such as
     branded search, propose a full-funnel model. See
     [full_funnel.md](references/full_funnel.md).
-*   Pass on experiments or past results as priors only if the user has them.
+*   Pass on experiments or past results as priors only if the user has them. For
+    experiments, call `prior_from_experiments`.
 
 ### 4. Run the EDA
 

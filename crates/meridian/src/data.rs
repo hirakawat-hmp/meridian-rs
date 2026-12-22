@@ -24,6 +24,8 @@ pub struct InputData {
     pub controls: Vec<Series>,
     pub channels: Vec<Channel>,
     pub organic_media: Vec<OrganicChannel>,
+    /// What the advertiser does besides media, such as price or promotions.
+    pub non_media_treatments: Vec<Series>,
 }
 
 #[derive(Debug, Clone)]
@@ -88,6 +90,10 @@ pub struct Columns {
     pub channels: Vec<ChannelColumns>,
     #[serde(default)]
     pub organic_media: Vec<OrganicColumns>,
+    /// What the advertiser does besides media, such as price or promotions. Their effect is
+    /// linear and without lag.
+    #[serde(default)]
+    pub non_media_treatments: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -97,7 +103,33 @@ pub struct ChannelColumns {
     /// Reach, if there is a frequency.
     pub media: String,
     pub frequency: Option<String>,
-    pub spend: String,
+    pub spend: SpendColumn,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged, expecting = "spend must be the name of a column, or an object with its `total`")]
+pub enum SpendColumn {
+    Name(String),
+    /// All spend of the dates with a KPI, if it is not known by geo and date. It is split in
+    /// proportion to media, as if each unit cost the same.
+    Total {
+        total: f64,
+    },
+}
+
+impl SpendColumn {
+    pub fn name(&self) -> Option<&String> {
+        match self {
+            SpendColumn::Name(name) => Some(name),
+            SpendColumn::Total { .. } => None,
+        }
+    }
+}
+
+impl From<String> for SpendColumn {
+    fn from(name: String) -> Self {
+        SpendColumn::Name(name)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -124,11 +156,11 @@ impl InputData {
             KpiType::Revenue => None,
             KpiType::NonRevenue => columns.revenue_per_kpi.as_deref(),
         };
-        // Numeric columns: KPI, revenue per KPI, controls and spend, then population and media.
+        // Numeric columns: KPI, revenue per KPI, controls, treatments and spend, then population and media.
         let mut names = vec![columns.kpi.as_str()];
         names.extend(revenue_name);
-        names.extend(columns.controls.iter().map(String::as_str));
-        names.extend(columns.channels.iter().map(|c| c.spend.as_str()));
+        names.extend(columns.controls.iter().chain(&columns.non_media_treatments).map(String::as_str));
+        names.extend(columns.channels.iter().filter_map(|c| c.spend.name()).map(String::as_str));
         let n_non_media = names.len();
         names.extend(columns.population.as_deref());
         let paid = columns.channels.iter().map(|c| (&c.media, &c.frequency));
@@ -200,12 +232,16 @@ impl InputData {
             KpiType::Revenue => Some(vec![1.0; kpi.len()]),
             KpiType::NonRevenue => revenue_name.map(|_| series(next(), &times)).transpose()?,
         };
-        let controls = columns
-            .controls
-            .iter()
-            .map(|name| Ok(Series { name: name.clone(), values: series(next(), &times)? }))
-            .collect::<Result<Vec<_>>>()?;
-        let spend = columns.channels.iter().map(|_| series(next(), &times)).collect::<Result<Vec<_>>>()?;
+        let mut named = |names: &[String]| {
+            names
+                .iter()
+                .map(|name| Ok(Series { name: name.clone(), values: series(next(), &times)? }))
+                .collect::<Result<Vec<_>>>()
+        };
+        let controls = named(&columns.controls)?;
+        let non_media_treatments = named(&columns.non_media_treatments)?;
+        let spend = |c: &ChannelColumns| c.spend.name().map(|_| series(next(), &times)).transpose();
+        let spend = columns.channels.iter().map(spend).collect::<Result<Vec<_>>>()?;
         // Meridian averages the population of each geo over time, without empty values.
         let population =
             columns.population.as_ref().map(|_| series(next(), &media_times)).transpose()?.map(|p| {
@@ -223,6 +259,16 @@ impl InputData {
             .zip(spend)
             .map(|(c, spend)| {
                 let (media, frequency) = media(&c.frequency)?;
+                let spend = match (&c.spend, spend) {
+                    (SpendColumn::Total { total }, _) => {
+                        let units = |i: usize| media[i] * frequency.as_ref().map_or(1.0, |f| f[i]);
+                        let with_kpi = |i: &usize| i % media_times.len() >= media_only.len();
+                        let units: Vec<f64> = (0..media.len()).filter(with_kpi).map(units).collect();
+                        let all: f64 = units.iter().sum();
+                        units.iter().map(|x| total * x / all).collect()
+                    }
+                    (_, by_date) => by_date.expect("read above"),
+                };
                 Ok(Channel { name: c.name.clone(), media, frequency, spend })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -250,6 +296,7 @@ impl InputData {
             controls,
             channels,
             organic_media,
+            non_media_treatments,
         };
         data.validate()?;
         Ok(data)
@@ -288,6 +335,9 @@ impl InputData {
             });
             (total, frequency)
         };
+        let series = |all: &[Series]| {
+            all.iter().map(|c| Series { name: c.name.clone(), values: sum(&c.values) }).collect()
+        };
         let kpi = sum(&self.kpi);
         InputData {
             geos: vec!["national_geo".into()],
@@ -299,11 +349,8 @@ impl InputData {
             }),
             kpi,
             population: vec![1.0],
-            controls: self
-                .controls
-                .iter()
-                .map(|c| Series { name: c.name.clone(), values: sum(&c.values) })
-                .collect(),
+            controls: series(&self.controls),
+            non_media_treatments: series(&self.non_media_treatments),
             channels: self
                 .channels
                 .iter()
@@ -344,7 +391,13 @@ impl InputData {
         for (what, names) in [
             ("geo", self.geos.iter().map(String::as_str).collect::<Vec<_>>()),
             ("control", self.controls.iter().map(|c| c.name.as_str()).collect()),
-            ("channel", self.channel_names()),
+            (
+                "channel and treatment",
+                self.media()
+                    .map(|m| m.name)
+                    .chain(self.non_media_treatments.iter().map(|t| t.name.as_str()))
+                    .collect(),
+            ),
         ] {
             if names.iter().collect::<BTreeSet<_>>().len() != names.len() {
                 return Err(format!("{what} names must be unique").into());
@@ -374,6 +427,9 @@ impl InputData {
         }
         for c in &self.controls {
             check(&format!("control `{}`", c.name), &c.values, n, f64::NEG_INFINITY)?;
+        }
+        for t in &self.non_media_treatments {
+            check(&format!("treatment `{}`", t.name), &t.values, n, f64::NEG_INFINITY)?;
         }
         for Media { name, units, frequency } in self.media() {
             check(&format!("media of `{name}`"), units, n_media, 0.0)?;
@@ -413,7 +469,7 @@ fn natural_key(name: &str) -> Vec<(bool, u64, &[u8])> {
 
 /// Dates must be `yyyy-mm-dd`, ascending and evenly spaced. Like Meridian, this
 /// accepts calendar months, quarters and years as even.
-fn check_dates(dates: &[String]) -> Result<()> {
+pub(crate) fn check_dates(dates: &[String]) -> Result<()> {
     let days = dates
         .iter()
         .map(|d| day_number(d).ok_or_else(|| format!("`{d}` is not a yyyy-mm-dd date")))
@@ -463,9 +519,10 @@ mod tests {
                 name: "tv".into(),
                 media: "tv".into(),
                 frequency: None,
-                spend: "tv_spend".into(),
+                spend: SpendColumn::Name("tv_spend".into()),
             }],
             organic_media: vec![],
+            non_media_treatments: vec![],
         }
     }
 
@@ -480,6 +537,21 @@ mod tests {
         assert_eq!(data.kpi, [2.0, 3.0, 4.0, 5.0]);
         assert_eq!(data.channels[0].media, [7.0, 6.0, 5.0, 1.0, 2.0, 3.0]);
         assert_eq!(data.population, [10.0, 20.0]);
+    }
+
+    #[test]
+    fn total_spend_follows_impressions() {
+        let mut columns = columns();
+        columns.channels[0].frequency = Some("times".into());
+        columns.channels[0].spend = serde_json::from_str(r#"{"total": 100}"#).unwrap();
+        let csv = "geo,time,kpi,pop,tv,times\n\
+                   a,2024-01-01,,,9,9\na,2024-01-08,2,10,1,2\na,2024-01-15,3,10,2,1\n\
+                   b,2024-01-01,,,9,9\nb,2024-01-08,4,20,0,0\nb,2024-01-15,5,20,2,3\n";
+        let data = InputData::from_csv(csv.as_bytes(), &columns).unwrap();
+        assert_eq!(data.channels[0].spend, [20.0, 20.0, 0.0, 60.0]);
+        columns.channels[0].spend = SpendColumn::Total { total: -1.0 };
+        let negative = InputData::from_csv(csv.as_bytes(), &columns).unwrap_err().to_string();
+        assert!(negative.contains("spend of `tv` must not be negative"), "{negative}");
     }
 
     #[test]

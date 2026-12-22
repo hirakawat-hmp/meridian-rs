@@ -5,11 +5,15 @@
 //! fitted model; its analysis and budget optimization; and full-funnel models, which add effects through a brand-equity variable.
 
 pub mod analysis;
+pub mod calibration;
 pub mod data;
 pub mod eda;
 pub mod health;
+pub mod holdout;
+mod knots;
 pub mod model;
 pub mod optimize;
+pub mod plan;
 pub mod prior;
 pub mod sample;
 pub mod transform;

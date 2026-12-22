@@ -66,6 +66,7 @@ fn words(
     let known: Vec<&String> = std::iter::once(&columns.kpi)
         .chain(columns.channels.iter().map(|c| &c.name))
         .chain(columns.organic_media.iter().map(|c| &c.name))
+        .chain(&columns.non_media_treatments)
         .chain(&columns.controls)
         .collect();
     if let Some(name) = names.keys().find(|n| !known.contains(n)) {
@@ -77,6 +78,7 @@ fn words(
         names,
         revenue: data["outcome"] == "revenue",
         geos: data["dataset"]["summary"]["n_geos"].as_u64().unwrap_or(1) as usize,
+        chosen_geos: from_json::<Option<_>>(&data["geos"].to_string())?.unwrap_or_default(),
         columns,
         dates,
     })
@@ -181,6 +183,7 @@ fn totals(data: &InputData) -> Vec<Value> {
         let impressions = c.frequency.as_ref().map(|f| product(&c.media, f));
         add("organic_media", &c.name, impressions.as_ref().unwrap_or(&c.media));
     }
+    data.non_media_treatments.iter().for_each(|t| add("treatment", &t.name, &t.values));
     data.controls.iter().for_each(|c| add("control", &c.name, &c.values));
     out
 }
@@ -221,6 +224,7 @@ fn details(eda: &Eda) -> Map<String, Value> {
         })
     });
     let out = json!({
+        "n_knots": eda.knots.len(),
         "variables": eda.variables,
         "correlation": to_json(correlation),
         "max_correlation_in_a_geo": worst(&mut in_geos),
@@ -265,13 +269,14 @@ fn collect(store: &Store, args: CreateReport) -> Result<Value> {
            "spec": from_json::<Value>(&row[3])?,
            "sampling": from_json::<Value>(&row[4])?,
            "period": to_json(&args.period),
+           "geos": to_json(&args.geos),
            "outcome": if data.revenue_per_kpi.is_some() { "revenue" } else { "kpi" },
        });
     let has_frequency = data.channels.iter().any(|c| c.frequency.is_some());
     out["eda"] = json!({ "models": explored(data, from_json(&row[3])?)? });
 
     let fitted = Fitted::load(store, &args.model_id)?;
-    let scope = Scope::from(args.period);
+    let scope = Scope { geos: args.geos, ..args.period.into() };
     let mut kinds = vec![
         ("channels", ResultKind::Channels),
         ("response_curves", ResultKind::ResponseCurves),
@@ -292,12 +297,23 @@ fn collect(store: &Store, args: CreateReport) -> Result<Value> {
         let analyzer = fitted.analyzer()?;
         let channels = analyzer.paid_channels();
         let mut options = options(budget, &channels)?;
+        // The pages name only the geos of the report.
+        if options.scope.geos.is_some() && options.scope.geos != scope.geos {
+            return Err(Error::invalid("give the geos of the budget as `geos` of the report"));
+        }
+        options.scope.geos = scope.geos;
         // The period of the report, unless the budget has its own.
         options.scope.start = options.scope.start.or(scope.start);
         options.scope.end = options.scope.end.or(scope.end);
         let falls = options.max_decrease.iter().flatten();
         let change: Vec<_> = falls.zip(options.max_increase.iter().flatten()).collect();
         out["optimize"]["max_change"] = json!(change);
+        let (start, end) = (&options.scope.start, &options.scope.end);
+        let within =
+            |t: &&String| start.as_ref().is_none_or(|s| *t >= s) && end.as_ref().is_none_or(|e| *t <= e);
+        let mut dates = fitted.model.data.times.iter().filter(within);
+        let first = dates.next();
+        out["optimize"]["dates"] = json!([first, dates.next_back().or(first)]);
         out["optimization"] = to_json(&optimize(&analyzer, &options)?);
     }
     shorten(&mut out);

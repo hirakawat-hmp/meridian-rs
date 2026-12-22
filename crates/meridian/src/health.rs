@@ -42,7 +42,8 @@ pub enum Check {
     Baseline,
     /// Two-sided p-value of the total outcome under the posterior predictive distribution.
     PosteriorPredictive,
-    /// R² of the expected outcome by date.
+    /// R² of the expected outcome by date. With a holdout, the lowest of that on all data, on
+    /// the data of the fit and on the data held out.
     GoodnessOfFit,
     /// Share of the channels whose ROI the data says nothing about: the posterior is where
     /// the prior is.
@@ -55,6 +56,7 @@ pub enum Check {
     HighVariance,
     /// Highest correlation of the media of a channel with a control in any geo. If it is
     /// low, the controls may lack a confounder.
+    /// Without any controls, there is no value.
     PotentialBias,
 }
 
@@ -106,7 +108,10 @@ pub fn review(analyzer: &Analyzer) -> Result<Health> {
         _ => Status::Pass,
     };
     let p_value = posterior_predictive_p_value(analyzer)?;
-    let r_squared = analyzer.predictive_accuracy(&scope)?.national.r_squared;
+    let accuracy = analyzer.predictive_accuracy(&scope)?;
+    let r_squared = accuracy.all.national.r_squared;
+    let parts = accuracy.holdout.iter().flat_map(|h| [h.train, h.test]);
+    let lowest_r_squared = parts.map(|fit| fit.national.r_squared).fold(r_squared, f64::min);
 
     let mut checks = vec![
         overall(Check::Convergence, converged, max_rhat),
@@ -116,19 +121,25 @@ pub fn review(analyzer: &Analyzer) -> Result<Health> {
             if p_value >= MIN_P_VALUE { Status::Pass } else { Status::Fail },
             p_value,
         ),
-        overall(Check::GoodnessOfFit, if r_squared > 0.0 { Status::Pass } else { Status::Review }, r_squared),
+        overall(
+            Check::GoodnessOfFit,
+            if lowest_r_squared > 0.0 { Status::Pass } else { Status::Review },
+            lowest_r_squared,
+        ),
     ];
 
     let roi_range = model.range("roi_m").expect("a known parameter");
     let rois: Vec<Vec<f64>> =
         roi_range.map(|i| analyzer.draws.iter().map(|d| d[i]).collect::<Vec<_>>()).collect();
-    let by_channel = |check, f: &dyn Fn(usize) -> (bool, Option<f64>)| {
-        let channel = |(m, c): (usize, &crate::data::Channel)| {
-            let (passes, value) = f(m);
+    // Other channels have no ROI among their parameters.
+    let with_roi: Vec<usize> = (0..rois.len()).filter(|m| model.roi_prior(*m).is_some()).collect();
+    let by_channel = |check, channels: &[usize], f: &dyn Fn(usize) -> (bool, Option<f64>)| {
+        let channel = |m: &usize| {
+            let (passes, value) = f(*m);
             let status = if passes { Status::Pass } else { Status::Review };
-            ChannelResult { channel: c.name.clone(), status, value }
+            ChannelResult { channel: data.channels[*m].name.clone(), status, value }
         };
-        let channels: Vec<_> = data.channels.iter().enumerate().map(channel).collect();
+        let channels: Vec<_> = channels.iter().map(channel).collect();
         let status = channels.iter().map(|c| c.status).max().unwrap_or(Status::Pass);
         CheckResult { check, status, value: None, channels }
     };
@@ -137,38 +148,49 @@ pub fn review(analyzer: &Analyzer) -> Result<Health> {
         n as f64 / result.channels.len() as f64
     };
 
-    let mut shift =
-        by_channel(Check::PriorPosteriorShift, &|m| (is_shifted(model.roi_prior(m), &rois[m]), None));
-    let not_shifted = failing(&shift);
-    shift.value = Some(not_shifted);
-    checks.push(shift);
+    let mut not_shifted = None;
+    if !with_roi.is_empty() {
+        let mut shift = by_channel(Check::PriorPosteriorShift, &with_roi, &|m| {
+            (model.roi_prior(m).is_some_and(|prior| is_shifted(prior, &rois[m])), None)
+        });
+        not_shifted = Some(failing(&shift));
+        shift.value = not_shifted;
+        checks.push(shift);
+    }
     let mut inconsistent = None;
     if model.has_custom_roi_prior {
-        let result = by_channel(Check::RoiConsistency, &|m| {
-            let prior = model.roi_prior(m);
-            let (low, high) = (prior.quantile(ROI_PRIOR_RANGE.0), prior.quantile(ROI_PRIOR_RANGE.1));
+        let result = by_channel(Check::RoiConsistency, &with_roi, &|m| {
+            let quantile = |p| model.roi_prior(m)?.quantile(p);
+            let (low, high) = (quantile(ROI_PRIOR_RANGE.0), quantile(ROI_PRIOR_RANGE.1));
             let mean = mean(&rois[m]);
             (low.is_some_and(|q| mean >= q) && high.is_some_and(|q| mean <= q), Some(mean))
         });
         inconsistent = Some(failing(&result));
         checks.push(result);
     }
-    if data.revenue_per_kpi.is_some() {
+    if data.revenue_per_kpi.is_some() && !with_roi.is_empty() {
         let spend = analyzer.spend(&analyzer.selected(&scope)?);
         let total: f64 = spend.iter().sum();
         let share: Vec<f64> = spend.iter().map(|s| s / total).collect();
-        checks.push(by_channel(Check::ImplausibleRoi, &|m| {
+        checks.push(by_channel(Check::ImplausibleRoi, &with_roi, &|m| {
             let roi = mean(&rois[m]);
             let too_low = share[m] > 0.0 && roi / share[m] < ROI_BOUNDS.0;
             (roi * share[m] <= ROI_BOUNDS.1 && !too_low, Some(roi))
         }));
-        checks.push(by_channel(Check::HighVariance, &|m| {
+        checks.push(by_channel(Check::HighVariance, &with_roi, &|m| {
             let ratio = relative_width(&rois[m]) / PRIOR_RELATIVE_WIDTH * share[m];
             (ratio <= 1.0, Some(ratio))
         }));
-        if !data.controls.is_empty() {
+    }
+    if data.revenue_per_kpi.is_some() {
+        if data.controls.is_empty() {
+            let (check, status) = (Check::PotentialBias, Status::Review);
+            checks.push(CheckResult { check, status, value: None, channels: vec![] });
+        } else {
             let max = |m| max_control_correlation(analyzer, m);
-            checks.push(by_channel(Check::PotentialBias, &|m| (max(m) >= MIN_CORRELATION, Some(max(m)))));
+            let all: Vec<usize> = (0..rois.len()).collect();
+            checks
+                .push(by_channel(Check::PotentialBias, &all, &|m| (max(m) >= MIN_CORRELATION, Some(max(m)))));
         }
     }
 
@@ -177,7 +199,7 @@ pub fn review(analyzer: &Analyzer) -> Result<Health> {
         (0.3, Some(100.0 * (1.0 - ((negative - review_at) / (fail_at - review_at)).clamp(0.0, 1.0)))),
         (0.3, Some(if p_value > MIN_P_VALUE { 100.0 } else { 0.0 })),
         (0.1, Some(100.0 / (1.0 + (-15.0 * (r_squared - 0.5)).exp()))),
-        (0.15, Some(passing(not_shifted))),
+        (0.15, not_shifted.map(passing)),
         (0.15, inconsistent.map(passing)),
     ];
     let used = || scores.iter().filter_map(|(weight, score)| Some((weight, (*score)?)));
