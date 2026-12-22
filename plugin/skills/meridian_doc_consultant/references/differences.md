@@ -1,0 +1,48 @@
+# Differences from Meridian
+
+The documentation site is about the Python package. The meridian MCP tools are a
+separate implementation of version 2.3.0 in Rust, not made by Google. The model,
+its priors and its results follow Meridian. How to use it differs.
+
+## Not Supported
+
+If the documentation recommends one of these, say that it is not available here.
+
+*   Non-media treatments
+*   ROI calibration period, holdout data, and `CalibrationBuilder`. The result of
+    an experiment can still be set by hand as a prior on the ROI.
+*   Choosing the number of knots automatically
+*   Media effects that change over time (`changepoints`)
+*   Priors on the marginal ROI, the contribution of paid media, or the
+    coefficients. For paid media, the prior is on the ROI.
+*   Results or budgets for some of the geos only
+*   Budgets with new data, such as future unit costs, or over several models
+*   Meridian GeoX, Scenario Planner in Looker Studio, and loading models saved
+    by the Python package
+
+## Instead of Python
+
+| Python | Tool |
+| :--- | :--- |
+| `DataFrameInputDataBuilder`, `CoordToColumns` | `register_dataset` |
+| `ModelSpec`, `PriorDistribution` | `spec` of `run_eda` and `fit_model` |
+| `sample_prior`, `MeridianEDA` | `run_eda` |
+| `sample_posterior` | `fit_model`, `get_run` |
+| `ModelReviewer` | `get_results`, kind `health` |
+| `Analyzer`, `MediaSummary`, `ModelFit` | `get_results` |
+| `Summarizer` | `create_report` |
+| `BudgetOptimizer` | `optimize_budget` |
+| `save_meridian`, `load_meridian` | Models are kept. `list_items` finds them. |
+
+## Names and Defaults
+
+*   `n_adapt` and `n_burnin` are one number here, `n_tune`. Defaults: 4 chains,
+    1,000 draws to tune, 1,000 to keep.
+*   Channels with reach and frequency share the prior fields of the others: what
+    is `roi_rf` in Python is in `roi_m` here, and `alpha_orf` is in `alpha_om`.
+*   Severities of the EDA are `fail` and `review` (ERROR and ATTENTION in
+    Meridian).
+*   Intervals are always 90% credible intervals.
+*   Draws differ from those of Python even with the same seed. Estimates agree
+    within sampling error.
+*   A GPU is neither needed nor used.

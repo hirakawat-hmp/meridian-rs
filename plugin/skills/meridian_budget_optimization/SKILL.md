@@ -1,101 +1,67 @@
 ---
 name: meridian-budget-optimization
 description: >-
-  Loads a fitted Meridian model and runs budget optimization scenarios.
-  Use when the user wants to load a saved model and find the optimal budget allocation or target ROI spending.
-  Don't use for visualizing model performance (use meridian-result-visualization) or building/fitting the model (use meridian-model-building).
+  Runs budget optimization scenarios on a fitted Meridian model with the meridian MCP tools.
+  Use when the user wants the best budget allocation, or the spend that meets a target ROI.
+  Don't use for viewing model performance (use meridian-result-visualization) or building/fitting the model (use meridian-model-building).
 ---
+
+<!-- Changed from google/meridian (Apache-2.0) for the meridian-mcp tools. See UPSTREAM.md. -->
 
 # Meridian Budget Optimization
 
-A skill for loading a fitted Meridian model and running budget optimization
-reports.
+A skill for finding a budget allocation with a fitted model.
 
 ## Core Workflow
 
 ### Interactivity Checkpoint Rule
 
-Throughout this workflow, you will encounter **CRITICAL INTERACTIVE
-CHECKPOINT**s. At each checkpoint, you MUST:
+At each **CHECKPOINT** below:
 
-1.  Present the current proposed configurations, report paths, script path, or
-    status to the user for approval.
-2.  Ask the user if they are ready to proceed using the available
-    user-interaction tool (e.g., `ask_question`), structured as a
-    multiple-choice question. Do NOT use raw chat text.
-3.  Wait for their response before proceeding.
-    *   *MANDATORY*: You MUST pause at every checkpoint regardless of the
-        initial prompt instructions (even if the user request contains phrases
-        like "run autonomously", "execute directly", "fix autonomously", etc.).
-        The initial request does NOT bypass these interactive checkpoints.
-    *   *Note*: If the user replies to a checkpoint with a generic approval
-        (e.g., "proceed", "do what you think is best"), proceed with the
-        proposed defaults.
+1.  Present the proposal in the user's language, with your recommendation and
+    its reason.
+2.  Ask with the user-interaction tool if there is one, else in chat.
+3.  Wait for the answer. Skip the wait only if the user already approved that
+    very decision, or told you to go ahead with your own proposals. A generic
+    approval ("proceed") accepts the proposed values.
+
+There is no code to write and no file path to agree on, so do not ask about
+anything else.
 
 --------------------------------------------------------------------------------
 
-### 1. Initial Setup
+### 1. Choose the Model
 
-*   Prompt the user for the path to the serialized model file
-    (`meridian_model.binpb` by default).
-*   Prompt the user for the output path for the Budget Optimization report
-    (`optimization.html` by default).
-*   Prompt the user for the desired path for the generated Python script. **If
-    unspecified, default to `model_build/run_budget_optimization.py` (or
-    relative to the model directory).**
-*   **CRITICAL INTERACTIVE CHECKPOINT**: Present the gathered paths to the user
-    and obtain confirmation before configuring optimization parameters.
+*   If the user did not name a model, call `list_items` with kind `models`. If
+    several fit, ask which.
+*   Call `get_results` with kind `health`. If a model did not converge, stop and
+    say so: its response curves cannot be trusted.
 
-### 2. Configure Optimization Parameters & Interactive Checkpoint
+### 2. Configure the Scenario
 
-*   Prompt the user to configure the optimization scenario. See
-    [optimization.md](references/optimization.md) for the full list of available
-    parameters. Key configurations include:
-    *   **Fixed vs Flexible Budget**: Is the total budget fixed, or are we
-        looking for a budget to hit a target ROI/mROI? (Defaults to Fixed).
-    *   **Total Budget**: If fixed, what is the total budget? (Defaults to
-        historical spend).
-    *   **Spend Constraints**: What are the upper/lower bounds for spend shift
-        per channel? (Defaults to 0.3 for fixed, 1.0 for flexible).
-    *   **Target ROI / Target mROI**: If flexible, what are the target ratios?
-    *   **Reach & Frequency Parameters**: Should optimal frequency be used?
-        (Defaults to True for RF channels).
-*   **CRITICAL INTERACTIVE CHECKPOINT**: Present the proposed optimization
-    configurations to the user and obtain approval before continuing to generate
-    the code.
+*   See [optimization.md](references/optimization.md) for all arguments. Settle:
+    *   **Goal**: split a fixed total (default: the past spend), or find the
+        spend that meets a target ROI or marginal ROI.
+    *   **Bounds**: how far each channel may move. Ask for contracts and minimum
+        spends.
+    *   **Period**: whose spend and response to use (default: all dates). For a
+        plan of a quarter, a recent or similar period is often better.
+    *   **Frequency**: whether channels with reach and frequency also move to
+        their best frequency (default: yes).
+*   **CHECKPOINT**: the scenario.
 
-### 3. Add Model Loading Code
+### 3. Run and Explain
 
-*   Use `meridian_serde.load_meridian()` to load the model.
-*   See [load_model.md](references/load_model.md) for code template.
-*   **CRITICAL INTERACTIVE CHECKPOINT**: Present the model load path
-    configuration and proposed Python code snippet to the user, and obtain
-    approval before continuing to specify budget optimization.
-
-### 4. Add Budget Optimization Code
-
-*   Use `optimizer.BudgetOptimizer` to run optimization and generate the
-    summary, applying the confirmed configuration.
-*   See [optimization.md](references/optimization.md) for code template.
-
-### 5. Pre-execution Checkpoint
-
-*   **CRITICAL INTERACTIVE CHECKPOINT**: Ask the user for final confirmation to
-    execute the budget optimization script now.
-
-### 6. Execution & Script Setup
-
-*   Write the accumulated Python script to the user-specified path. If your
-    file-writing tool can ask the user to review the written file, don't request
-    that review: the pre-execution checkpoint already asks for approval, and an
-    extra prompt pauses the workflow.
-*   Execute the script with the Python interpreter of the environment where
-    `google-meridian` is installed: the one the user named; else `python3` if a
-    virtual environment is already active (`VIRTUAL_ENV` or `CONDA_PREFIX` is
-    set); else the project directory's virtual environment (`.venv/` or `venv/`,
-    e.g., `.venv/bin/python3`) if there is one; else `python3`. If `import
-    meridian` fails, ask the user which environment to use instead of searching
-    the machine or installing packages unprompted.
-*   **CRITICAL**: Do **NOT** delete the generated reports, the script, or the
-    output directory at the end of the task. These are the deliverables
-    requested by the user and must be preserved.
+*   Call `optimize_budget`. It changes nothing, so scenarios can be compared
+    freely.
+*   Show spend before and after by channel, the incremental outcome, and the ROI.
+*   Always say:
+    *   The best split rests on the mean response, so the split itself has no
+        interval. Compare the gain with the width of the intervals of the
+        outcome.
+    *   Which channels stopped at a bound.
+    *   It assumes the same unit costs, and the same spread over geos and dates,
+        as in the period.
+    *   A result far beyond past spend is extrapolation.
+*   For a file to share, call `create_report` with the same scenario in
+    `optimize`.

@@ -1,108 +1,57 @@
 ---
 name: meridian-result-visualization
 description: >-
-  Loads a fitted Meridian model and generates standard visualization reports:
-  Model Results Summary.
-  Use when the user wants to load a saved model and view results (model performance, fit, health).
+  Shows the results of a fitted Meridian model with the meridian MCP tools: health, fit, channel
+  contribution and ROI, response curves, and an HTML report.
+  Use when the user wants to view or share the results of a model, or change the look of the report.
   Don't use for running budget optimization (use meridian-budget-optimization) or building/fitting the model (use meridian-model-building).
 ---
 
+<!-- Changed from google/meridian (Apache-2.0) for the meridian-mcp tools. See UPSTREAM.md. -->
+
 # Meridian Result Visualization
 
-A skill for loading a fitted Meridian model and generating standard
-visualization reports.
+A skill for explaining a fitted model and writing its report.
 
 ## Core Workflow
 
-### Interactivity Checkpoint Rule
+### 1. Choose the Model
 
-Throughout this workflow, you will encounter **CRITICAL INTERACTIVE
-CHECKPOINT**s. At each checkpoint, you MUST:
+*   If the user did not name a model, call `list_items` with kind `models`. If
+    several fit, ask which.
 
-1.  Present the current proposed configurations, report paths, script path, or
-    status to the user for approval.
-2.  Ask the user if they are ready to proceed using the available
-    user-interaction tool (e.g., `ask_question`), structured as a
-    multiple-choice question. Do NOT use raw chat text.
-3.  Wait for their response before proceeding.
-    *   *MANDATORY*: You MUST pause at every checkpoint regardless of the
-        initial prompt instructions (even if the user request contains phrases
-        like "run autonomously", "execute directly", "fix autonomously", etc.).
-        The initial request does NOT bypass these interactive checkpoints.
-    *   *Note*: If the user replies to a checkpoint with a generic approval
-        (e.g., "proceed", "do what you think is best"), proceed with the
-        proposed defaults.
+### 2. Check the Health First
 
---------------------------------------------------------------------------------
+*   Call `get_results` with kind `health`, and explain what did not pass. See
+    [health_check.md](references/health_check.md).
+*   If a model did not converge, stop: do not show ROI, and propose a new fit
+    with the `meridian-model-building` skill.
 
-### 1. Initial Setup
+### 3. Answer from the Results
 
-*   Prompt the user for the path to the serialized model file
-    (`meridian_model.binpb` by default).
-*   Prompt the user for output paths for:
-    *   Model Results Summary report (`results_summary.html` by default).
-*   Prompt the user for the desired path for the generated Python script.
-*   Prompt the user for any optional configuration for the reports (e.g., date
-    ranges for results summary).
-*   **CRITICAL INTERACTIVE CHECKPOINT**: Present the gathered paths and
-    configurations to the user and obtain confirmation before loading the model.
+*   Call `get_results` for what the user asks:
 
-### 2. Add Model Loading Code
+    | Kind | Answers |
+    | :--- | :--- |
+    | `channels` | What did each channel bring in, and at what ROI? |
+    | `response_curves` | Which channels are saturated? |
+    | `frequency` | How often should people see an ad? |
+    | `full_funnel` | How much of the ROI goes through the brand metric? |
+    | `time_series` | How well does the model fit over time? |
 
-*   Use `meridian_serde.load_meridian()` to load the model.
-*   See [load_model.md](references/load_model.md) for code template.
-*   **CRITICAL INTERACTIVE CHECKPOINT**: Present the model load path
-    configuration and proposed Python code snippet to the user, and obtain
-    approval before continuing to specify health checks.
+*   Use `period` for part of the dates. It must lie within those of the data,
+    which `list_items` with kind `datasets` shows.
+*   Give the 90% credible interval with each mean. If two intervals overlap much,
+    do not rank the channels.
+*   ROI is about the past average, marginal ROI about the next unit of spend. For
+    where to put more money, use the marginal ROI.
+*   A ROI that hardly moved from its prior says little about the data. The check
+    `prior_posterior_shift` lists such channels.
 
-### 3. Add Post-Modeling Health Checks Code (Optional)
+### 4. Write the Report
 
-*   Use `reviewer.ModelReviewer` to run health checks and save to HTML.
-*   *Small / Test Models*: If a model has fewer than 2 MCMC draws (e.g. test or
-    mock models where R-hat computation requires >= 2 samples), catch
-    `ValueError` or skip R-hat calculation gracefully so health check reports
-    generate cleanly.
-*   See [health_check.md](references/health_check.md) for code template.
-*   **CRITICAL INTERACTIVE CHECKPOINT**: Present the proposed health check
-    report path and code snippet to the user, and obtain approval before
-    continuing to results summary configuration.
-
-### 4. Add Model Results Summary Code
-
-*   Use `summarizer.Summarizer` to generate the HTML results summary, applying
-    any user-specified configuration (e.g., date ranges).
-    *   *Date Range Auto-Clipping*: If applying a user-specified date range
-        falls outside the model's time coordinates, clip or adjust the date
-        range to match the model's actual coordinates.
-    *   *Tip for errors*: If you encounter errors regarding `sample_prior`,
-        bypass or fix the requirement (for example, by setting
-        `sample_prior=False` or passing the required parameters) to ensure
-        successful generation.
-*   See [results_summary.md](references/results_summary.md) for code template.
-*   **CRITICAL INTERACTIVE CHECKPOINT**: Present the proposed date ranges,
-    output path configuration, and code snippet for the results summary to the
-    user, and obtain approval before proceeding to script generation and
-    execution.
-
-### 5. Pre-execution Checkpoint
-
-*   **CRITICAL INTERACTIVE CHECKPOINT**: Present the final report path and
-    script path to the user, and ask for final confirmation to execute the
-    results generation script now.
-
-### 6. Execution & Script Setup
-
-*   Write the accumulated Python script to the user-specified path. If your
-    file-writing tool can ask the user to review the written file, don't request
-    that review: the pre-execution checkpoint already asks for approval, and an
-    extra prompt pauses the workflow.
-*   Execute the script with the Python interpreter of the environment where
-    `google-meridian` is installed: the one the user named; else `python3` if a
-    virtual environment is already active (`VIRTUAL_ENV` or `CONDA_PREFIX` is
-    set); else the project directory's virtual environment (`.venv/` or `venv/`,
-    e.g., `.venv/bin/python3`) if there is one; else `python3`. If `import
-    meridian` fails, ask the user which environment to use instead of searching
-    the machine or installing packages unprompted.
-*   **CRITICAL**: Do **NOT** delete the generated reports, the script, or the
-    output directory at the end of the task. These are the deliverables
-    requested by the user and must be preserved.
+*   Call `create_report`, with `optimize` if a budget scenario was agreed on. It
+    adds a file and overwrites none, so there is no need to ask first.
+*   Give the user the path. The file holds the results, but neither the CSV nor
+    the draws. It opens offline.
+*   To change its look or its chapters, see [report.md](references/report.md).

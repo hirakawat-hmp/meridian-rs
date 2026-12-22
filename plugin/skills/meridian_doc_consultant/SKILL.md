@@ -4,6 +4,8 @@ description: >-
   Assists users with questions about Meridian Marketing Mix Modeling and Meridian GeoX geo-experiment concepts, parameters, and best practices by finding and consulting the relevant documentation on developers.google.com/meridian. Use when the user asks for explanations or guidance on Meridian MMM or GeoX topics. Don't use for writing code or running models directly.
 ---
 
+<!-- Changed from google/meridian (Apache-2.0) for the meridian-mcp tools. See UPSTREAM.md. -->
+
 # Meridian Documentation Consultant
 
 This skill guides the agent in finding and consulting the right page of the
@@ -14,6 +16,13 @@ covers both Meridian MMM (`/meridian/docs/...`) and Meridian GeoX geo
 experiments (`/meridian/geox/...`). It is **not** included in the Meridian
 GitHub repository or the `google-meridian` Python package, so do not look for
 documentation files on disk.
+
+## Differences First
+
+The user works with the meridian MCP tools, not with the Python package. Read
+[differences.md](references/differences.md) before you answer. If a page
+recommends a feature that is not supported, say so. Do not answer with Python
+code: name the tool and the argument.
 
 ## Core Workflow
 

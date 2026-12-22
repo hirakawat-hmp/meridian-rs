@@ -18,6 +18,14 @@ claude mcp add meridian -e MERIDIAN_DATA_DIR=<CSVのあるフォルダ> -- "$PWD
 - 読めるCSVは、開いているプロジェクト、`MERIDIAN_DATA_DIR`、`~/Meridian/inbox`、ダウンロードフォルダの `meridian-*` だけ
 - 未対応: 管理画面。Windowsでは未確認
 
+## スキル
+
+`plugin/` は、本家のスキル4つをこのMCPのツールに合わせて直したClaude Codeのプラグインです(変更点は [UPSTREAM.md](UPSTREAM.md))。MCPサーバーはまだ含まないので、上の手順で別に登録します。
+
+```sh
+claude --plugin-dir plugin
+```
+
 ## 学習エンジン(段階2: フルファネルまで)
 
 `crates/meridian` はファイルやOSに依存しないライブラリです。

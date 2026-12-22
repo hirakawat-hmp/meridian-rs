@@ -1,3 +1,5 @@
+<!-- Changed from google/meridian (Apache-2.0) for the meridian-mcp tools. See UPSTREAM.md. -->
+
 # CSV Data Format Reference
 
 This document describes the expected tabular structure and guardrails for CSV
@@ -14,30 +16,40 @@ data files used with the `meridian-model-building` skill.
 
 ## Data Quality Guardrails
 
-The agent MUST check for and attempt to fix the following issues:
+`register_dataset` refuses a file with these problems and lists them:
 
-1.  **Date Format**: The `time` column should contain dates in a consistent,
-    recognizable format (ideally `YYYY-MM-DD`). If strings are used, the agent
-    should attempt to parse them to datetime objects.
-2.  **Numeric Values**: Columns mapped to KPI, Media, Spend, and Population MUST
-    contain numeric data.
-    *   Remove currency symbols ($, €, etc.) and commas used as thousands
-        separators.
-    *   Convert string representations of numbers to float or int.
-3.  **Non-Negative Constraints**: Values for Media exposures, Media spend, and
-    Population MUST be non-negative. If negative values are found, the agent
-    should investigate or ask the user (unless it's a control variable where
-    negative values might be valid).
-4.  **Missing Values (NaN)**:
-    *   For Media and Spend, missing values often imply zero activity. The agent
-        should consider filling them with 0 after confirming with data context
-        or user.
-    *   For KPI and controls, missing values might require interpolation or
-        dropping rows.
-5.  **Summable Metrics**: Verify that the KPI and Media exposure metrics are
-    summable (e.g., use total conversions, not conversion rate).
-6.  **Duplicate Records**: Ensure there are no duplicate rows for the same `geo`
-    and `time` combination.
+1.  **Encoding**: not UTF-8. Japanese files from Excel are often Shift_JIS.
+2.  **Date Format**: dates other than `YYYY-MM-DD`.
+3.  **Numeric Values**: currency symbols, thousands separators, units or `%`.
+4.  **Negative Values**: allowed for controls only.
+5.  **Missing Values**: allowed only for the KPI, the controls and the spend, on
+    early dates where all of these are empty. Such dates give media a history
+    before the first KPI.
+6.  **Duplicate Records**: more than one row for a `geo` and `time`.
+7.  **Uneven Dates**: a date is missing for some geo, or the steps between dates
+    differ, as with calendar months. Use weeks.
+
+It cannot see these. Check them yourself:
+
+1.  **Summable Metrics**: the KPI and media must be counts or sums, not rates.
+2.  **Zeros**: a zero that means "not measured" is wrong data.
+3.  **Units**: spend and revenue are in the same currency.
+4.  **Missing Values**: for media and spend, empty often means none. For the KPI
+    and controls it rarely does. Ask before you fill in anything.
+
+## Reshaping
+
+If the file is wide, split over several files, in Excel, or has any problem
+above:
+
+1.  Write a short script that reads the original and writes a new CSV. Leave the
+    original as it is.
+2.  Name the new file `meridian-<what it is>.csv` and put it in the project.
+3.  If you run in the cloud or in a sandbox, that file is not on the user's
+    computer. Give it to the user to save in the downloads folder, where files
+    whose name starts with `meridian-` can be read. Then call `find_csv`.
+4.  Compare the totals of the KPI and of each spend column with the original, and
+    tell the user what you changed.
 
 ## Example Format (Geo-Level Data)
 
