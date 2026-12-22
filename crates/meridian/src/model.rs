@@ -1,6 +1,7 @@
 //! The Meridian model: scaled data, parameters, and the posterior log density
 //! with its gradient.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use nuts_rs::rand::{SeedableRng, rngs::StdRng};
@@ -24,6 +25,18 @@ pub enum MediaEffects {
     Normal,
 }
 
+/// The value of a non-media treatment that its effect is measured against.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TreatmentBaseline {
+    /// The lowest one in the data.
+    Min,
+    /// The highest one in the data.
+    Max,
+    /// Per capita, if the treatment is scaled by population.
+    Value(f64),
+}
+
 /// Model settings. The defaults are those of Meridian.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -45,6 +58,10 @@ pub struct ModelSpec {
     pub unsaturated_channels: Vec<String>,
     /// Controls to divide by population before standardizing.
     pub population_scaled_controls: Vec<String>,
+    /// Non-media treatments to divide by population before standardizing.
+    pub population_scaled_treatments: Vec<String>,
+    /// By non-media treatment. `min` for those left out.
+    pub treatment_baselines: BTreeMap<String, TreatmentBaseline>,
 }
 
 impl Default for ModelSpec {
@@ -60,6 +77,8 @@ impl Default for ModelSpec {
             adstock_decay: vec![Decay::Geometric],
             unsaturated_channels: vec![],
             population_scaled_controls: vec![],
+            population_scaled_treatments: vec![],
+            treatment_baselines: BTreeMap::new(),
         }
     }
 }
@@ -88,6 +107,9 @@ pub struct Priors {
     pub contribution_om: Vec<Prior>,
     pub gamma_c: Vec<Prior>,
     pub xi_c: Vec<Prior>,
+    /// Share of the total outcome that each non-media treatment drives. May be negative.
+    pub contribution_n: Vec<Prior>,
+    pub xi_n: Vec<Prior>,
 }
 
 impl Default for Priors {
@@ -110,6 +132,8 @@ impl Default for Priors {
             contribution_om: vec![Prior::Beta { a: 1.0, b: 99.0 }],
             gamma_c: vec![Prior::Normal { mean: 0.0, sd: 5.0 }],
             xi_c: vec![Prior::HalfNormal { sd: 5.0 }],
+            contribution_n: vec![Prior::TruncatedNormal { mean: 0.0, sd: 0.1, low: -1.0, high: 1.0 }],
+            xi_n: vec![Prior::HalfNormal { sd: 5.0 }],
         }
     }
 }
@@ -132,10 +156,13 @@ const GAMMA: usize = 13;
 const XI: usize = 14;
 const BETA_DEV: usize = 15;
 const GAMMA_DEV: usize = 17;
+const TREATMENT: usize = 18;
+const TREATMENT_XI: usize = 19;
+const TREATMENT_DEV: usize = 20;
 
 /// Names as in Meridian. `beta_gm_dev` and `beta_gom_dev` are `[channel][geo]`
-/// and `gamma_gc_dev` is `[control][geo]`.
-pub const PARAMETERS: [&str; 18] = [
+/// and `gamma_gc_dev` is `[control][geo]`, as is `gamma_gn_dev` by treatment.
+pub const PARAMETERS: [&str; 21] = [
     "knot_values",
     "tau_g_excl_baseline",
     "sigma",
@@ -154,6 +181,9 @@ pub const PARAMETERS: [&str; 18] = [
     "beta_gm_dev",
     "beta_gom_dev",
     "gamma_gc_dev",
+    "contribution_n",
+    "xi_n",
+    "gamma_gn_dev",
 ];
 
 #[derive(Debug, Clone)]
@@ -176,6 +206,8 @@ pub struct Model {
     pub(crate) media_scale: Vec<f64>,
     /// `[control]`, each `[geo][time]`
     controls: Vec<Vec<f64>>,
+    treatments: Vec<Treatment>,
+    total_outcome: f64,
     /// `[geo][time]`
     kpi: Vec<f64>,
     pub(crate) kpi_mean: f64,
@@ -240,7 +272,8 @@ impl Model {
 
         let (media, media_scale): (Vec<Vec<f64>>, Vec<f64>) =
             data.media().map(|m| scale_media(data, m.units)).unzip();
-        let controls = scale_controls(data, spec)?;
+        let controls = scale_series(data, &data.controls, &spec.population_scaled_controls)?;
+        let controls: Vec<Vec<f64>> = controls.into_iter().map(|(x, ..)| x).collect();
         let (kpi, kpi_mean, kpi_sd) = scale_kpi(data);
         if kpi_sd == 0.0 {
             return Err("the KPI per capita is constant".into());
@@ -255,10 +288,12 @@ impl Model {
             Some(r) => dot(&data.kpi, r),
             None => data.kpi.iter().sum(),
         };
+        let treatments = scale_treatments(data, spec, &outcome_scale)?;
         let mut effect_unit = spend.clone();
         effect_unit.resize(n_channels, total_outcome);
 
-        let named = data.controls.iter().map(|c| c.name.as_str()).zip(&controls);
+        let series = data.controls.iter().chain(&data.non_media_treatments).map(|c| c.name.as_str());
+        let named = series.zip(controls.iter().chain(treatments.iter().map(|t| &t.values)));
         for (name, values) in named.chain(channel_names.iter().copied().zip(&media)) {
             check_variation(name, values, n_geos, !national && n_knots == n_times)?;
         }
@@ -308,6 +343,9 @@ impl Model {
             (deviation.to_vec(), n_paid * n_geos, any),
             (deviation.to_vec(), n_organic * n_geos, any),
             (deviation.to_vec(), n_controls * n_geos, any),
+            (p.contribution_n.clone(), treatments.len(), any),
+            (geo_only(&p.xi_n), treatments.len(), positive),
+            (deviation.to_vec(), treatments.len() * n_geos, any),
         ];
         let mut priors = vec![];
         let mut offsets = [0; PARAMETERS.len() + 1];
@@ -348,6 +386,8 @@ impl Model {
             media,
             media_scale,
             controls,
+            treatments,
+            total_outcome,
             kpi,
             kpi_mean,
             kpi_sd,
@@ -432,7 +472,7 @@ impl Model {
         }
 
         // Forward pass: the expected KPI.
-        let mut expected = self.expected_without_media(theta);
+        let mut expected = self.expected_without_media(theta, false);
         let channels: Vec<ChannelPass> =
             (0..self.media.len()).map(|m| self.channel_forward(m, theta)).collect();
         for c in &channels {
@@ -480,14 +520,29 @@ impl Model {
                 grad[dev] += d_gamma * theta[self.offsets[XI] + c];
             }
         }
+        for (n, treatment) in self.treatments.iter().enumerate() {
+            let xi = theta[self.offsets[TREATMENT_XI] + n];
+            let d_gamma: Vec<f64> = (0..n_geos)
+                .map(|g| dot(&d[g * n_times..][..n_times], &treatment.values[g * n_times..]))
+                .collect();
+            let d_mean = d_gamma.iter().sum::<f64>() / treatment.unit_outcome.iter().sum::<f64>();
+            grad[self.offsets[TREATMENT] + n] += d_mean * self.total_outcome;
+            for (g, d_gamma) in d_gamma.iter().enumerate() {
+                let dev = self.offsets[TREATMENT_DEV] + n * n_geos + g;
+                let d_effect = d_gamma - d_mean * treatment.unit_outcome[g];
+                grad[self.offsets[TREATMENT_XI] + n] += d_effect * theta[dev];
+                grad[dev] += d_effect * xi;
+            }
+        }
         for (m, c) in channels.iter().enumerate() {
             self.channel_backward(m, theta, c, &d, grad);
         }
         lp
     }
 
-    /// The scaled KPI from the intercepts and controls alone, `[geo][time]`.
-    pub(crate) fn expected_without_media(&self, theta: &[f64]) -> Vec<f64> {
+    /// The scaled KPI from the intercepts, controls and non-media treatments, `[geo][time]`.
+    /// The treatments are as in the data, or all at their baseline.
+    pub(crate) fn expected_without_media(&self, theta: &[f64], at_baseline: bool) -> Vec<f64> {
         let (n_geos, n_times) = (self.n_geos, self.n_times);
         let knot_values = &theta[self.block(KNOTS)];
         let tau = &theta[self.block(TAU)];
@@ -508,7 +563,34 @@ impl Model {
                 add_scaled(&mut expected[g * n_times..][..n_times], gamma, &control[g * n_times..]);
             }
         }
+        for (n, treatment) in self.treatments.iter().enumerate() {
+            let coefficients = self.treatment_coefficients(n, theta);
+            for (g, (out, gamma)) in expected.chunks_mut(n_times).zip(coefficients).enumerate() {
+                if at_baseline {
+                    out.iter_mut().for_each(|o| *o += gamma * treatment.baseline);
+                } else {
+                    add_scaled(out, gamma, &treatment.values[g * n_times..]);
+                }
+            }
+        }
         expected
+    }
+
+    /// By geo. As for media with normal effects, the contribution fixes their mean.
+    fn treatment_coefficients(&self, n: usize, theta: &[f64]) -> Vec<f64> {
+        let unit_outcome = &self.treatments[n].unit_outcome;
+        let xi = theta[self.offsets[TREATMENT_XI] + n];
+        let dev = &theta[self.offsets[TREATMENT_DEV] + n * self.n_geos..][..self.n_geos];
+        let outcome = theta[self.offsets[TREATMENT] + n] * self.total_outcome;
+        let mean = (outcome - xi * dot(unit_outcome, dev)) / unit_outcome.iter().sum::<f64>();
+        dev.iter().map(|z| mean + xi * z).collect()
+    }
+
+    /// What non-media treatment `n` adds to the outcome over its baseline, given the outcome
+    /// per unit of the scaled KPI, `[geo][time]`.
+    pub(crate) fn treatment_outcome(&self, n: usize, theta: &[f64], weights: &[f64]) -> f64 {
+        let unit_outcome = self.treatments[n].outcome_by_geo(weights, self.n_times);
+        dot(&unit_outcome, &self.treatment_coefficients(n, theta))
     }
 
     fn tau_index(&self, geo: usize) -> Option<usize> {
@@ -683,6 +765,23 @@ impl Model {
     }
 }
 
+/// A non-media treatment, standardized.
+#[derive(Debug, Clone)]
+struct Treatment {
+    /// `[geo][time]`
+    values: Vec<f64>,
+    baseline: f64,
+    /// Outcome over the baseline per unit of coefficient, by geo.
+    unit_outcome: Vec<f64>,
+}
+
+impl Treatment {
+    fn outcome_by_geo(&self, weights: &[f64], n_times: usize) -> Vec<f64> {
+        let geos = self.values.chunks(n_times).zip(weights.chunks(n_times));
+        geos.map(|(x, w)| x.iter().zip(w).map(|(x, w)| (x - self.baseline) * w).sum()).collect()
+    }
+}
+
 pub(crate) struct Transformed {
     weights: Vec<f64>,
     d_weights: Vec<f64>,
@@ -719,16 +818,40 @@ pub(crate) fn scale_media(data: &InputData, units: &[f64]) -> (Vec<f64>, f64) {
     (scaled, median)
 }
 
-pub(crate) fn scale_controls(data: &InputData, spec: &ModelSpec) -> Result<Vec<Vec<f64>>> {
-    let by_population = &spec.population_scaled_controls;
-    if let Some(name) = by_population.iter().find(|n| data.controls.iter().all(|c| c.name != **n)) {
-        return Err(format!("no control named `{name}`").into());
+/// Standardized, with the mean and standard deviation before. Those in `by_population` are
+/// divided by population first.
+pub(crate) fn scale_series(
+    data: &InputData,
+    series: &[Series],
+    by_population: &[String],
+) -> Result<Vec<(Vec<f64>, f64, f64)>> {
+    if let Some(name) = by_population.iter().find(|n| series.iter().all(|c| c.name != **n)) {
+        return Err(format!("no variable of this kind named `{name}` to scale by population").into());
     }
     let scale = |c: &Series| {
         let scaled = by_population.contains(&c.name).then(|| per_capita(data, &c.values));
-        standardize(scaled.unwrap_or_else(|| c.values.clone())).0
+        standardize(scaled.unwrap_or_else(|| c.values.clone()))
     };
-    Ok(data.controls.iter().map(scale).collect())
+    Ok(series.iter().map(scale).collect())
+}
+
+fn scale_treatments(data: &InputData, spec: &ModelSpec, outcome_scale: &[f64]) -> Result<Vec<Treatment>> {
+    let all = &data.non_media_treatments;
+    if let Some(name) = spec.treatment_baselines.keys().find(|n| all.iter().all(|t| t.name != **n)) {
+        return Err(format!("no non-media treatment named `{name}`").into());
+    }
+    let scaled = scale_series(data, all, &spec.population_scaled_treatments)?;
+    let treatment = |(t, (values, mean, sd)): (&Series, (Vec<f64>, f64, f64))| {
+        let baseline = match spec.treatment_baselines.get(&t.name).unwrap_or(&TreatmentBaseline::Min) {
+            TreatmentBaseline::Min => values.iter().copied().fold(f64::INFINITY, f64::min),
+            TreatmentBaseline::Max => values.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+            TreatmentBaseline::Value(v) => (v - mean) / sd,
+        };
+        let mut out = Treatment { values, baseline, unit_outcome: vec![] };
+        out.unit_outcome = out.outcome_by_geo(outcome_scale, data.times.len());
+        out
+    };
+    Ok(all.iter().zip(scaled).map(treatment).collect())
 }
 
 /// The scaled KPI, and the mean and standard deviation of the KPI per capita.

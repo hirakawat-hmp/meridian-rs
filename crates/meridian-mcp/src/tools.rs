@@ -102,7 +102,8 @@ impl From<Period> for Scope {
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ResultKind {
-    /// Spend, contribution, ROI and marginal ROI by channel, and the baseline.
+    /// Spend, contribution, ROI and marginal ROI by channel, the effect of non-media
+    /// treatments, and the baseline.
     Channels,
     /// Incremental outcome by channel at 0 to 2 times the past spend.
     ResponseCurves,
@@ -175,8 +176,8 @@ pub struct CreateReport {
     /// The unit of all money in the data, such as `円`. Ask the user: without it, amounts
     /// have no unit.
     pub currency: Option<String>,
-    /// What to call channels, controls and the KPI column in the report, by their name in
-    /// the mapping. Without it, that name is used.
+    /// What to call channels, treatments, controls and the KPI column in the report, by
+    /// their name in the mapping. Without it, that name is used.
     #[serde(default)]
     pub names: BTreeMap<String, String>,
     /// An HTML file to use in place of the standard one. No PowerPoint file is made then.
@@ -193,8 +194,8 @@ pub struct CreateEdaReport {
     /// The unit of all money in the data, such as `円`. Ask the user: without it, amounts
     /// have no unit.
     pub currency: Option<String>,
-    /// What to call channels, controls and the KPI column in the report, by their name in
-    /// the mapping. Without it, that name is used.
+    /// What to call channels, treatments, controls and the KPI column in the report, by
+    /// their name in the mapping. Without it, that name is used.
     #[serde(default)]
     pub names: BTreeMap<String, String>,
 }
@@ -388,6 +389,7 @@ pub fn results(fitted: &Fitted, kind: ResultKind, scope: &Scope) -> Result<Value
         ResultKind::Channels => json!({
             "paid": to_json(&analyzer.paid_metrics(scope, &vec![Default::default(); analyzer.paid_channels().len()])?),
             "organic": to_json(&analyzer.organic_metrics(scope)?),
+            "treatments": to_json(&analyzer.treatment_metrics(scope)?),
             "baseline": to_json(&analyzer.baseline(scope)?),
         }),
         ResultKind::ResponseCurves => {

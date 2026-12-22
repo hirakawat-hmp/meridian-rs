@@ -44,6 +44,8 @@ struct Channels {
     /// The last is the total.
     paid: Vec<Paid>,
     organic: Vec<Organic>,
+    /// Non-media treatments, against their baseline.
+    treatments: Vec<Organic>,
     baseline: Baseline,
 }
 
@@ -227,6 +229,7 @@ pub fn pages(data: &Value, w: &Words) -> Result<Vec<Page>> {
     health(&d, w, &mut out);
     out.push(accuracy(&d, w));
     out.push(contributions(&d.channels, w));
+    treatments(&d, w, &mut out);
     efficiency(&d.channels, w, &mut out);
     response(&d, w, &mut out);
     for (i, curve) in d.frequency.iter().flat_map(|f| f.channels.iter().enumerate()) {
@@ -711,28 +714,34 @@ fn contributions(c: &Channels, w: &Words) -> Page {
         return Page::new("内訳", "", "有料のチャネルがない".into(), String::new());
     };
     let (base, ads) = (c.baseline.pct_of_contribution, total.pct_of_contribution);
-    let organic: f64 = c.organic.iter().map(|o| o.pct_of_contribution.mean).sum();
+    let sum = |rows: &[Organic]| rows.iter().map(|o| o.pct_of_contribution.mean).sum::<f64>();
+    let (organic, treated) = (sum(&c.organic), sum(&c.treatments));
+    let has_treatments = !c.treatments.is_empty();
     let share = |s: &Stat| format!("{:.0}〜{:.0}%", s.ci_low, s.ci_high).replace('-', "−");
     let title = if base.ci_low < 0.0 {
         "ベースラインが負の可能性があり、内訳は参考にとどめる".into()
     } else {
-        format!("{}の{:.0}%は、広告がなくても生まれていた", w.outcome(), base.mean)
+        let without = if has_treatments { "広告や施策" } else { "広告" };
+        format!("{}の{:.0}%は、{without}がなくても生まれていた", w.outcome(), base.mean)
     };
     let lead =
         format!("推定の幅は{}。広告が積み上げたのは{:.0}%（{}）。", share(&base), ads.mean, share(&ads));
-    let mut page = Page::new("内訳", "", title, lead);
-    let parts = [base.mean.max(0.0), organic.max(0.0), ads.mean.max(0.0)];
+    let mut page = Page::new("内訳", if has_treatments { "全体" } else { "" }, title, lead);
+    let parts = [base.mean.max(0.0), organic.max(0.0), treated.max(0.0), ads.mean.max(0.0)];
     let sum: f64 = parts.iter().sum::<f64>().max(f64::MIN_POSITIVE);
     let width = parts.map(|p| 1184.0 * p / sum);
-    let cut_at = RIGHT - width[2];
+    let cut_at = RIGHT - width[3];
+    let treated_at = cut_at - width[2];
     page.rect(LEFT, 176.0, width[0], 84.0, Color::Pale);
     page.rect(LEFT + width[0], 176.0, width[1], 84.0, Color::Band);
-    page.rect(cut_at, 176.0, width[2], 84.0, Color::Red);
+    page.rect(treated_at, 176.0, width[2], 84.0, Color::Face);
+    page.rect(cut_at, 176.0, width[3], 84.0, Color::Red);
     // Beside its part if there is no room in it.
     let names = [
         (format!("ベースライン {:.0}%", base.mean), LEFT, width[0]),
         (format!("費用のない媒体 {organic:.0}%"), LEFT + width[0], width[1]),
-        (format!("広告 {:.0}%", ads.mean), cut_at, width[2]),
+        (format!("施策 {treated:.0}%"), treated_at, width[2]),
+        (format!("広告 {:.0}%", ads.mean), cut_at, width[3]),
     ];
     let mut above_until = 0.0;
     for (i, (label, x, room)) in names.into_iter().enumerate() {
@@ -740,7 +749,7 @@ fn contributions(c: &Channels, w: &Words) -> Page {
             continue;
         }
         let wide = text_width(&label, 16.0);
-        let color = if i == 2 { Color::Paper } else { Color::Ink };
+        let color = if i == 3 { Color::Paper } else { Color::Ink };
         if wide + 24.0 <= room {
             page.add(text(x + 12.0, 206.0, room - 12.0, label).size(16.0).bold().color(color));
         } else {
@@ -825,8 +834,77 @@ fn contributions(c: &Channels, w: &Words) -> Page {
         ),
         all => format!("費用のない媒体は{}つの合計。", all.len()),
     };
-    page.note(format!("{overlap}{free}幅は90%区間。"));
+    let minus = if treated < 0.0 {
+        format!("施策は、合わせて{}を{:.1}%減らしたので、帯に入れていない。", w.outcome(), -treated)
+    } else {
+        String::new()
+    };
+    page.note(format!("{overlap}{free}{minus}幅は90%区間。"));
     page
+}
+
+/// What the advertiser did besides media, such as price or promotions.
+fn treatments(d: &Data, w: &Words, out: &mut Vec<Page>) {
+    let all = &d.channels.treatments;
+    if all.is_empty() {
+        return;
+    }
+    let of = |test: fn(&Stat) -> bool| -> Vec<&str> {
+        all.iter().filter(|t| test(&t.incremental_outcome)).map(|t| t.channel.as_str()).collect()
+    };
+    let who = |names: &[&str]| match names.len() {
+        0..=2 => w.who(names.iter().copied()),
+        n => format!("{n}つの施策"),
+    };
+    let (up, down) = (of(|s| s.ci_low > 0.0), of(|s| s.ci_high < 0.0));
+    let outcome = w.outcome();
+    let title = match (&up[..], &down[..]) {
+        ([], []) => format!("施策が{outcome}を動かしたとは、まだ言い切れない"),
+        (up, []) => format!("{}は、{outcome}を増やしていた", who(up)),
+        ([], down) => format!("{}は、{outcome}を減らしていた", who(down)),
+        (up, down) => format!("{}は{outcome}を増やし、{}は減らしていた", who(up), who(down)),
+    };
+    let share = |x: f64| format!("{x:.1}%").replace('-', "−");
+    let row = |t: &Organic| {
+        let (s, part) = (&t.incremental_outcome, &t.pct_of_contribution);
+        let baseline = &d.spec["model"]["treatment_baselines"][&t.channel];
+        let baseline = match baseline["value"].as_f64() {
+            Some(v) => format!("{v}"),
+            None if baseline == "max" => "データの最大値".into(),
+            None => "データの最小値".into(),
+        };
+        let verdict = match s {
+            s if s.ci_low > 0.0 => "増やした",
+            s if s.ci_high < 0.0 => "減らした",
+            _ => "言い切れない",
+        };
+        vec![
+            w.name(&t.channel),
+            baseline,
+            w.amount(s.mean),
+            w.amount_range(s),
+            share(part.mean),
+            verdict.into(),
+        ]
+    };
+    let columns = [
+        ("施策", 260.0, false),
+        ("基準", 190.0, false),
+        ("増減の平均", 190.0, true),
+        ("推定の幅", 230.0, true),
+        ("全体に占める割合", 164.0, true),
+        ("見立て", 150.0, true),
+    ];
+    let tables =
+        Table::new(LEFT, 136.0, &columns, all.iter().map(row).collect()).size(16.0).pages(56.0, 480.0);
+    let n = tables.len();
+    for (k, table) in tables.into_iter().enumerate() {
+        let lead = format!("値が「基準」のままだったときと比べた、{outcome}の増減。");
+        let mut page = Page::new("内訳", numbered("施策", k, n), title.clone(), lead);
+        page.add(table);
+        page.note("幅は90%区間。幅が0をまたぐ施策は、増やしたとも減らしたとも言い切れない。基準がまれな値だと、増減は大きく出る。");
+        out.push(page);
+    }
 }
 
 fn efficiency(c: &Channels, w: &Words, out: &mut Vec<Page>) {

@@ -168,7 +168,8 @@ fn problems(bytes: &[u8], columns: &Columns) -> Result<Vec<Problem>> {
     if columns.kpi_type == KpiType::NonRevenue {
         numeric.extend(columns.revenue_per_kpi.iter().map(|c| (c.as_str(), true, false)));
     }
-    numeric.extend(columns.controls.iter().map(|c| (c.as_str(), true, true)));
+    let not_media = columns.controls.iter().chain(&columns.non_media_treatments);
+    numeric.extend(not_media.map(|c| (c.as_str(), true, true)));
     numeric.extend(columns.channels.iter().map(|c| (c.spend.as_str(), true, false)));
     let paid = columns.channels.iter().map(|c| (&c.media, &c.frequency));
     let organic = columns.organic_media.iter().map(|c| (&c.media, &c.frequency));
@@ -257,6 +258,7 @@ pub fn register(store: &Store, project: &str, path: &Path, name: &str, mapping: 
         "n_earlier_dates_with_media_only": data.media_times.len() - data.times.len(),
         "channels": names(&mut data.channels.iter().map(|c| &c.name)),
         "organic_media": names(&mut data.organic_media.iter().map(|c| &c.name)),
+        "non_media_treatments": names(&mut data.non_media_treatments.iter().map(|t| &t.name)),
         "controls": names(&mut data.controls.iter().map(|c| &c.name)),
         "total_spend": data.channels.iter().flat_map(|c| &c.spend).sum::<f64>(),
     });
