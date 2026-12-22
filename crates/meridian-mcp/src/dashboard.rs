@@ -215,12 +215,10 @@ pub async fn serve_all(address: &str) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(address).await?;
     let mut sites = loopback(listener.local_addr()?.port());
     if let Some(url) = setting("MERIDIAN_URL") {
-        let url = url.trim_end_matches('/');
-        let host = url.strip_prefix("https://").or(url.strip_prefix("http://")).unwrap_or_default();
-        if host.is_empty() || host.contains('/') {
-            return Err(Error::invalid(format!("MERIDIAN_URL is {url}, not like https://example.com:8080")));
-        }
-        sites.insert(0, url.into());
+        let site = as_origin(&url).ok_or_else(|| {
+            Error::invalid(format!("MERIDIAN_URL is {url}, not like https://example.com:8080"))
+        })?;
+        sites.insert(0, site);
     }
     println!("{} {}", SITE.get_or_init(|| sites[0].clone()), listener.local_addr()?);
     let app = App::new(new_id(), sites, token.map(|t| Sha256::digest(t).into()));
@@ -232,6 +230,19 @@ impl App {
     fn new(id: String, sites: Vec<String>, token: Option<[u8; 32]>) -> Arc<Self> {
         Arc::new(App { id, sites, token, last_request: Mutex::new(Instant::now()), grids: Mutex::default() })
     }
+}
+
+/// A URL without a path, as browsers write it in `Origin`.
+fn as_origin(url: &str) -> Option<String> {
+    let url = url.trim_end_matches('/').to_ascii_lowercase();
+    let (scheme, host) = url.split_once("://")?;
+    let port = match scheme {
+        "https" => ":443",
+        "http" => ":80",
+        _ => return None,
+    };
+    let host = host.strip_suffix(port).unwrap_or(host);
+    (!host.is_empty() && !host.contains('/')).then(|| format!("{scheme}://{host}"))
 }
 
 fn loopback(port: u16) -> Vec<String> {
@@ -502,4 +513,23 @@ async fn stop() -> StatusCode {
         std::process::exit(0);
     });
     StatusCode::NO_CONTENT
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_url_is_written_as_browsers_do() {
+        for (url, origin) in [
+            ("https://Meridian.Example.com/", Some("https://meridian.example.com")),
+            ("https://example.com:443", Some("https://example.com")),
+            ("http://example.com:80", Some("http://example.com")),
+            ("https://example.com:80", Some("https://example.com:80")),
+            ("example.com", None),
+            ("https://example.com/a", None),
+        ] {
+            assert_eq!(as_origin(url).as_deref(), origin, "{url}");
+        }
+    }
 }
