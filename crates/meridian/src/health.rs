@@ -56,6 +56,7 @@ pub enum Check {
     HighVariance,
     /// Highest correlation of the media of a channel with a control in any geo. If it is
     /// low, the controls may lack a confounder.
+    /// Without any controls, there is no value.
     PotentialBias,
 }
 
@@ -181,10 +182,16 @@ pub fn review(analyzer: &Analyzer) -> Result<Health> {
             (ratio <= 1.0, Some(ratio))
         }));
     }
-    if data.revenue_per_kpi.is_some() && !data.controls.is_empty() {
-        let max = |m| max_control_correlation(analyzer, m);
-        let all: Vec<usize> = (0..rois.len()).collect();
-        checks.push(by_channel(Check::PotentialBias, &all, &|m| (max(m) >= MIN_CORRELATION, Some(max(m)))));
+    if data.revenue_per_kpi.is_some() {
+        if data.controls.is_empty() {
+            let (check, status) = (Check::PotentialBias, Status::Review);
+            checks.push(CheckResult { check, status, value: None, channels: vec![] });
+        } else {
+            let max = |m| max_control_correlation(analyzer, m);
+            let all: Vec<usize> = (0..rois.len()).collect();
+            checks
+                .push(by_channel(Check::PotentialBias, &all, &|m| (max(m) >= MIN_CORRELATION, Some(max(m)))));
+        }
     }
 
     let passing = |share: f64| 100.0 * (1.0 - share).powf(0.4);
