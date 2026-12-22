@@ -38,8 +38,26 @@ A bound without `channel` is for all channels that have none of their own.
 }
 ```
 
+### 4. One budget over the models of two countries
+
+```json
+{ "model_id": "...", "other_model_ids": ["..."], "budget": 1000000 }
+```
+
 ## Arguments
 
+*   **`other_model_ids`**: only in `optimize_budget`. For models of other
+    countries, brands or products that share the budget.
+    *   All must be fitted on the same dates and measure the same outcome in the
+        same currency. Ask the user about the currency: it cannot be checked.
+    *   No spend may be in two of the models.
+    *   Budget moves between channels, not between models. Channels of the same
+        name count as one, and each model keeps its past share of it. A model
+        gains budget only if it has a large share of the channels that gain.
+    *   Defaults differ: `bounds` are 0.3 for a target too,
+        `use_optimal_frequency` is false and `max_frequency` is 10. The best
+        frequency is one per channel for all models.
+    *   Not together with `plan_path`.
 *   **`budget`**: total to split. Defaults to the spend of the period.
 *   **`target_roi`** / **`target_mroi`**: spend as much as keeps the total, or
     the marginal, ROI at this value. Give at most one of `budget`, `target_roi`
@@ -77,3 +95,6 @@ A bound without `channel` is for all channels that have none of their own.
     of the search, so `before` can differ slightly from the past spend. With a
     plan, `before` is its forecast.
 *   `frequency`: the frequency given to each channel, or null.
+*   With `other_model_ids`, `before` and `after` are means without intervals.
+    `models` has the part of each model, with intervals, by its ID. Pass on the
+    `warnings`.

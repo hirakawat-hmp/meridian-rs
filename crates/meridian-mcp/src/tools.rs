@@ -7,11 +7,11 @@ use std::time::{Duration, Instant};
 
 use meridian::analysis::{Analyzer, ChangingEffect, Scope};
 use meridian::calibration::{Experiment, roi_prior};
-use meridian::data::{Columns, InputData};
+use meridian::data::{Channel, Columns, InputData};
 use meridian::eda::{Eda, check_priors, explore};
 use meridian::health::review;
 use meridian::model::Model;
-use meridian::optimize::{Goal, Options, optimize};
+use meridian::optimize::{Goal, Options, optimize, optimize_together};
 use meridian::plan::Plan;
 use meridian::prior::Prior;
 use meridian::sample::SampleSettings;
@@ -167,6 +167,12 @@ pub struct Bound {
 #[serde(deny_unknown_fields)]
 struct OptimizeBudget {
     model_id: String,
+    /// Further models that share the budget, such as those of other countries. Their spend must not
+    /// overlap, and must be in the same currency. Channels of the same name are moved as one, and
+    /// each model keeps its past share of them. The result is in means, split by model under
+    /// `models`, and the defaults are bounds of 0.3 and the frequency of the past.
+    #[serde(default)]
+    other_model_ids: Vec<String>,
     /// A CSV of media or spend on dates to come, with the column names of the dataset. `before` is
     /// then what the plan is expected to bring, and `period` is of the plan.
     plan_path: Option<String>,
@@ -345,7 +351,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Splits a budget over the paid channels for the highest incremental outcome, or finds the spend that meets a target ROI. With a plan_path, does so for a plan of dates to come, and forecasts what the plan brings. The split rests on mean response, so it comes without uncertainty of its own",
+        description = "Splits a budget over the paid channels for the highest incremental outcome, or finds the spend that meets a target ROI. With a plan_path, does so for a plan of dates to come, and forecasts what the plan brings. With other_model_ids, splits one budget over several models. The split rests on mean response, so it comes without uncertainty of its own",
         annotations(read_only_hint = true)
     )]
     fn optimize_budget(&self, Parameters(args): Parameters<OptimizeBudget>) -> CallToolResult {
@@ -355,7 +361,19 @@ impl Server {
                 let file = std::fs::File::open(dataset::allowed(store, &path, "csv")?)?;
                 Ok(Plan::from_csv(file, &fitted.mapping, &fitted.model.data)?)
             });
-            budget(&fitted, args.optimize, plan.transpose()?)
+            let plan = plan.transpose()?;
+            if args.other_model_ids.is_empty() {
+                return budget(&fitted, args.optimize, plan);
+            }
+            let mut models = vec![(args.model_id, fitted)];
+            for id in args.other_model_ids {
+                if models.iter().any(|(other, _)| *other == id) {
+                    return Err(Error::invalid(format!("the model {id} is given twice")));
+                }
+                let fitted = Fitted::load(store, &id)?;
+                models.push((id, fitted));
+            }
+            joint_budget(&models, args.optimize, plan)
         })
     }
 
@@ -493,6 +511,42 @@ pub fn budget(fitted: &Fitted, args: Optimize, plan: Option<Plan>) -> Result<Val
     let analyzer = fitted.analyzer()?;
     let options = Options { plan, ..options(args, &analyzer.paid_channels())? };
     Ok(to_json(&optimize(&analyzer, &options)?))
+}
+
+fn joint_budget(models: &[(String, Fitted)], mut args: Optimize, plan: Option<Plan>) -> Result<Value> {
+    // The defaults of Meridian for several models.
+    args.use_optimal_frequency.get_or_insert(false);
+    args.max_frequency.get_or_insert(10.0);
+    args.bounds.push(Bound { channel: None, max_decrease: 0.3, max_increase: 0.3 });
+    let analyzers = models.iter().map(|(id, fitted)| Ok((id.clone(), fitted.analyzer()?)));
+    let analyzers = analyzers.collect::<Result<Vec<_>>>()?;
+    let mut channels: Vec<&str> = vec![];
+    let mut warnings = vec![];
+    for (i, (id, fitted)) in models.iter().enumerate() {
+        let data = &fitted.model.data;
+        for (other_id, other) in &models[..i] {
+            let other = &other.model.data;
+            let same_geo = data.geos.len() > 1 && data.geos.iter().any(|g| other.geos.contains(g));
+            let is_shared = |c: &Channel| {
+                let mut others = other.channels.iter();
+                others.any(|o| o.name == c.name && (same_geo || o.spend == c.spend))
+            };
+            if data.channels.iter().any(is_shared) {
+                warnings.push(format!(
+                    "the models {other_id} and {id} share channels; if they count the same spend, it is counted twice"
+                ));
+            }
+        }
+        for c in &data.channels {
+            if !channels.contains(&c.name.as_str()) {
+                channels.push(&c.name);
+            }
+        }
+    }
+    let options = Options { plan, ..options(args, &channels)? };
+    let mut out = to_json(&optimize_together(&analyzers, &options)?);
+    out["warnings"] = json!(warnings);
+    Ok(out)
 }
 
 pub fn options(args: Optimize, channels: &[&str]) -> Result<Options> {

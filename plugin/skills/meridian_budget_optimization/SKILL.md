@@ -34,7 +34,9 @@ anything else.
 
 *   If the user did not name a model, call `list_items` with kind `models`. If
     several fit, ask which.
-*   Call `get_results` with kind `health`. If a model did not converge, stop and
+*   To split one budget over several models, such as those of two countries, pass
+    the others as `other_model_ids`.
+*   Call `get_results` with kind `health` for each. If a model did not converge, stop and
     say so: its response curves cannot be trusted.
 
 ### 2. Configure the Scenario

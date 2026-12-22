@@ -18,7 +18,7 @@ import pandas as pd
 
 import density
 from meridian import backend, constants
-from meridian.analysis import analyzer, changepoint_effects, optimizer, tensors, visualizer
+from meridian.analysis import analyzer, changepoint_effects, multi_model_optimizer, optimizer, tensors, visualizer
 from meridian.analysis.review import checks, configs, results, reviewer
 from meridian.model import context, equations, model, prior_distribution, spec
 from meridian.templates import formatter
@@ -57,6 +57,8 @@ def draws(mmm):
     effects.append(("om", "gom", "contribution_om"))
   if ctx.n_rf_channels:
     effects.append(("rf", "grf", "roi_rf"))
+  if ctx.n_organic_rf_channels:
+    effects.append(("orf", "gorf", "contribution_orf"))
   names = density.effect_names(ctx.model_spec)
   for kind, geo_kind, effect in effects:
     out |= {f"{k}_{kind}": p[f"{k}_{kind}"] for k in ["alpha", "ec", "slope", "eta"]}
@@ -166,6 +168,44 @@ def plan():
       "times": dates,
       "optimize": {name: optimize(a, new_data=new_data, **options) for name, options in runs.items()},
   }
+
+
+def several():
+  """One budget over three models, of which the second has fewer paid channels."""
+  models = {
+      name: fit(density.load_frequency(organic), spec.ModelSpec(knots=10), seed)
+      for name, organic, seed in [("A", False, 10), ("B", True, 11), ("C", False, 12)]
+  }
+  # These are far from converged.
+  multi_model_optimizer._check_convergence = lambda *_: None
+  joint = multi_model_optimizer.MultiModelBudgetOptimizer({k: analyzer.Analyzer(meridian=m) for k, m in models.items()})
+  # Fine enough that the line between two multipliers is the curve.
+  grids = {
+      best: joint.create_weekly_grids(multiplier_step=0.0005, use_optimal_frequency=best, max_frequency=6.0, batch_size=100)
+      for best in [False, True]
+  }
+  times = [str(t) for t in models["A"].input_data.time.values][20:60]
+  dates = dict(start_date=times[0], end_date=times[-1])
+  runs = {
+      "budget": dict(weekly_grids=grids[False], budget=8e7, **dates),
+      "roi": dict(weekly_grids=grids[False], fixed_budget=False, target_roi=3.5),
+      "best_frequency": dict(weekly_grids=grids[True], **dates),
+  }
+  out = {}
+  for name, options in runs.items():
+    result = joint.optimize(**options)
+    out[name] = {
+        when: {
+            "channels": d.channel.values.tolist(),
+            **{k: d[k].values.ravel().tolist() for k in ["spend", "incremental_outcome", "roi", "mroi"]},
+            "model_spend": result.allocation_by_model[f"{key}_spend"].values.tolist(),
+            "model_outcome": result.allocation_by_model[f"{key}_incremental_outcome"].values.tolist(),
+        }
+        for when, key, d in [
+            ("before", "nonoptimized", result.nonoptimized_data), ("after", "optimized", result.optimized_data)]
+    }
+    print(name, [[round(x) for x in out[name][w]["spend"]] for w in ["before", "after"]], file=sys.stderr)
+  return {"draws": [draws(m) for m in models.values()], "times": [times[0], times[-1]], "optimize": out}
 
 
 def optimal_frequency(a):
@@ -301,6 +341,7 @@ if __name__ == "__main__":
       },
       "changepoints": changepoints(),
       "plan": plan(),
+      "several": several(),
       "holdout": {"draws": [draws(holdout)], "health": health(holdout)},
       "prior_types": {
           "draws": [draws(prior_types)],

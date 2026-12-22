@@ -14,7 +14,7 @@ use crate::sample::ChainDraws;
 use crate::transform::{adstock, adstock_back, dot, hill};
 
 /// Spend increase that marginal ROI is measured with.
-const MARGINAL_INCREASE: f64 = 0.01;
+pub(crate) const MARGINAL_INCREASE: f64 = 0.01;
 
 /// What to measure. The default is revenue over all geos and dates.
 #[derive(Debug, Clone)]
