@@ -64,7 +64,7 @@ FULL_FUNNEL = [
     {"columns": columns(True, [GENERIC], FUNNEL_CHANNELS, [organic(BRANDED, BRANDED)]),
      "spec": FUNNEL_SPEC | {"unsaturated_channels": [BRANDED]}},
 ]
-NO_PROMO = "Promo(非メディア施策)はRust版が未対応なので、どちらからも外した"
+NO_PROMO = "Promo(非メディア施策)は比較の対象から外した"
 
 # Name, CSV, models to fit in turn, and what differs from the defaults.
 CASES = {
