@@ -786,7 +786,7 @@ fn contributions(c: &Channels, w: &Words) -> Page {
         (format!("施策 {treated:.0}%"), treated_at, width[2]),
         (format!("広告 {:.0}%", ads.mean), cut_at, width[3]),
     ];
-    // From the right, so that the last one stays on the page.
+    // From the right, where the small parts are, so that none is pushed off the page.
     let mut above_from = RIGHT;
     for (i, (label, x, room)) in names.into_iter().enumerate().rev() {
         if parts[i] == 0.0 {
@@ -1659,6 +1659,8 @@ fn prior(value: &Value, default: &str) -> String {
 #[cfg(test)]
 #[allow(clippy::single_range_in_vec_init)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]
@@ -1669,5 +1671,34 @@ mod tests {
         // The last reaches the first, though its neighbor does not.
         assert_eq!(ties(&[stat(9.0, 11.0), stat(7.0, 8.0), stat(2.0, 10.0)]), vec![0..3]);
         assert_eq!(ties(&[stat(5.0, 6.0), stat(3.0, 4.0)]), []);
+    }
+
+    /// Small parts at the right edge have their names side by side above them.
+    #[test]
+    fn small_contributions_stay_on_the_page() {
+        let columns = json!({ "time": "t", "kpi": "k", "kpi_type": "non_revenue", "channels": [] });
+        let w = Words {
+            currency: String::new(),
+            names: Default::default(),
+            columns: serde_json::from_value(columns).unwrap(),
+            revenue: false,
+            geos: 1,
+            dates: vec![],
+        };
+        let stat = |mean: f64| json!({ "mean": mean, "ci_low": mean, "ci_high": mean });
+        let part = |share: f64| json!({ "channel": "a", "incremental_outcome": stat(share), "pct_of_contribution": stat(share) });
+        for [organic, treated, ads] in [[0.0, 2.0, 6.0], [1.0, 1.0, 1.0], [30.0, 0.5, 0.5]] {
+            let mut paid = part(ads);
+            for (key, value) in
+                [("spend", json!(1)), ("pct_of_spend", json!(100)), ("roi", stat(1.0)), ("cpik", stat(1.0))]
+            {
+                paid[key] = value;
+            }
+            let channels = json!({
+                "paid": [paid, paid], "organic": [part(organic)], "treatments": [part(treated)],
+                "baseline": { "pct_of_contribution": stat(100.0 - organic - treated - ads) },
+            });
+            crate::slide::check(&[contributions(&serde_json::from_value(channels).unwrap(), &w)]);
+        }
     }
 }
