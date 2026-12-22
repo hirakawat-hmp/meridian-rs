@@ -666,11 +666,14 @@ fn accuracy(d: &Data, w: &Words) -> Page {
     let series = &d.time_series;
     let days = &series.dates;
     let every = w.every();
-    let title = match &series.accuracy.holdout {
-        Some(h) => format!(
+    // The period of the report may have only one of the two kinds of data.
+    let holdout = series.accuracy.holdout.as_ref().map(|h| (h.test.geo.wmape, h.train.geo.wmape));
+    let holdout = holdout.filter(|(test, train)| test.is_finite() && train.is_finite());
+    let title = match holdout {
+        Some((test, train)) => format!(
             "学習から外したデータでのずれは{}、使ったデータでは{}",
-            percent(h.test.geo.wmape, 1),
-            percent(h.train.geo.wmape, 1)
+            percent(test, 1),
+            percent(train, 1)
         ),
         None => format!("推定と実績のずれは、{every}の平均で{}", percent(series.accuracy.national.mape, 1)),
     };
@@ -727,7 +730,7 @@ fn accuracy(d: &Data, w: &Words) -> Page {
         page.add(text(1138.0, actual.min(model + 24.0) + up, 94.0, "実績").bold().color(Color::Sub));
         page.add(text(1138.0, model.min(actual + 24.0) + down, 94.0, "モデル").bold().color(Color::Red));
     }
-    let loose = if series.accuracy.holdout.is_some() {
+    let loose = if holdout.is_some() {
         let each = if w.geos > 1 { format!("地域と{every}") } else { every.to_string() };
         format!("ずれは、{each}ごとの差の合計を、実績の合計で割った値。")
     } else if sections(d, w).1 {
@@ -878,6 +881,9 @@ fn contributions(c: &Channels, w: &Words) -> Page {
 /// What the advertiser did besides media, such as price or promotions.
 fn treatments(d: &Data, w: &Words, out: &mut Vec<Page>) {
     let all = &d.channels.treatments;
+    if all.is_empty() {
+        return;
+    }
     let of = |test: fn(&Stat) -> bool| -> Vec<&str> {
         all.iter().filter(|t| test(&t.incremental_outcome)).map(|t| t.channel.as_str()).collect()
     };
@@ -924,9 +930,6 @@ fn treatments(d: &Data, w: &Words, out: &mut Vec<Page>) {
         ("全体に占める割合", 164.0, true),
         ("見立て", 150.0, true),
     ];
-    if all.is_empty() {
-        return;
-    }
     let tables =
         Table::new(LEFT, 136.0, &columns, all.iter().map(row).collect()).size(16.0).pages(56.0, 480.0);
     let n = tables.len();
