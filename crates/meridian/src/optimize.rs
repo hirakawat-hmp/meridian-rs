@@ -232,7 +232,7 @@ impl<'a> Together<'a> {
         Ok(sum)
     }
 
-    /// The best frequency of each channel that has one and ran in the scope, at past impressions.
+    /// The best frequency of each channel that has one and an effect in the scope, at past impressions.
     fn best_frequency(&self, highest: Option<f64>) -> Result<Vec<Option<f64>>> {
         let mut in_data = vec![None; self.channels.len()];
         for (a, at) in self.analyzers.iter().zip(&self.positions) {
@@ -253,7 +253,8 @@ impl<'a> Together<'a> {
             .collect();
         let best = |outcomes: Vec<f64>| {
             let points = grid.iter().copied().zip(outcomes);
-            points.reduce(|a, b| if b.1 > a.1 { b } else { a }).map(|(f, _)| f)
+            let best = points.reduce(|a, b| if b.1 > a.1 { b } else { a });
+            best.filter(|(_, outcome)| *outcome != 0.0).map(|(f, _)| f)
         };
         Ok(self.outcomes(&scenarios)?.into_iter().map(best).collect())
     }

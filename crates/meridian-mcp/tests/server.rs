@@ -477,7 +477,9 @@ fn reports_on_awkward_data() {
                 for k in 0..names.len() {
                     let is_off = (k == 2 && week < 9) || (k == 3 && geos > 1 && geo != 1);
                     let media = if is_off { 0.0 } else { 1e6 * noise(k) / (k + 1) as f64 };
-                    csv += &format!(",{media},{}", media * (0.01 + 0.001 * noise(k + 50)));
+                    // In another geo, the fourth only has costs.
+                    let fee = if k == 3 && geos > 1 && geo == 0 { 100.0 } else { 0.0 };
+                    csv += &format!(",{media},{}", fee + media * (0.01 + 0.001 * noise(k + 50)));
                 }
                 csv += &format!(",{}\n", 1.0 + 4.0 * noise(20));
             }
@@ -539,6 +541,12 @@ fn reports_on_awkward_data() {
             let args = json!({ "model_id": model_id, "period": { "end": dates[40] } });
             let report = server.ok("create_report", args);
             assert!(!html(&report).contains("学習から外したデータでのずれ"));
+            let args = json!({ "dataset_id": dataset_id, "name": "Second", "sampling": sampling(10) });
+            let second = server.ok("fit_model", args)["run_id"].clone();
+            let second = server.wait(&second)["model_id"].clone();
+            let args = json!({ "model_id": model_id, "other_model_ids": [second] });
+            let joint = server.ok("optimize_budget", args);
+            assert_eq!(joint["warnings"].as_array().unwrap().len(), 1, "{joint}");
         } else {
             assert!(!html(&report).contains("対象は20"));
             let period = json!({ "start": dates[30], "end": dates[50] });
