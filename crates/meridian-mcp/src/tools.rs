@@ -1,6 +1,7 @@
 //! The tools that Claude sees.
 
 use std::collections::BTreeMap;
+use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -467,13 +468,20 @@ pub fn to_json(value: &impl serde::Serialize) -> Value {
 
 /// Runs a tool. An error is a result as well, so that Claude can read it.
 fn answer(tool: impl FnOnce(&Store) -> Result<Value>) -> CallToolResult {
-    match Store::open().and_then(|store| tool(&store)) {
+    match caught(|| Store::open().and_then(|store| tool(&store))) {
         Ok(mut value) => {
             shorten(&mut value);
             CallToolResult::structured(value)
         }
         Err(e) => CallToolResult::structured_error(e.into_json()),
     }
+}
+
+/// A panic as an error. Otherwise the call would never be answered.
+fn caught(work: impl FnOnce() -> Result<Value>) -> Result<Value> {
+    std::panic::catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|_| {
+        Err(Error::new("internal", "a bug in this server stopped the tool; the same call will fail again"))
+    })
 }
 
 /// Rounds to 6 significant digits, or to whole numbers above that.
@@ -554,5 +562,10 @@ mod tests {
         let mut value = json!({ "a": [0.123456789, 1234567.89, 0.0, 3, f64::NAN], "b": -12.3456789 });
         shorten(&mut value);
         assert_eq!(value, json!({ "a": [0.123457, 1234568, 0, 3, null], "b": -12.3457 }));
+    }
+
+    #[test]
+    fn a_panic_is_an_error() {
+        assert_eq!(caught(|| panic!("on purpose")).unwrap_err().kind, "internal");
     }
 }
