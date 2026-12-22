@@ -16,7 +16,7 @@ out of 100, the `checks`, and `rhat` by parameter. A full-funnel model has two:
 | `roi_consistency` | Does the ROI fit the prior that the user set? | Ask if the prior or the data is wrong. Only with ROI priors of one's own. |
 | `implausible_roi` | Is a ROI extreme for the share of spend? | Look at the spend and media data. An experiment would settle it. |
 | `high_variance` | Is the ROI of a channel with much spend uncertain? | Do not decide on that channel by this model alone. |
-| `potential_bias` | Does spend go along with some control? | A confounder may be missing. |
+| `potential_bias` | Does spend go along with some control? | A confounder may be missing. Without values by channel, the model has no controls at all. |
 
 *   `fail` calls for a correction, `review` for a look.
 *   The score means nothing if the model did not converge.
