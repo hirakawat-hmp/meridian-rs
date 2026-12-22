@@ -1,11 +1,13 @@
 //! Checks analysis and optimization against Meridian 2.3.0. See `reference/analysis.py`.
 
-use meridian::analysis::{Analyzer, ChangingEffect, OrganicMetrics, PaidMetrics, Scenario, Scope, Stat};
+use meridian::analysis::{
+    Analyzer, ChangingEffect, OrganicMetrics, PaidMetrics, Scenario, Scope, SpendOutcome, Stat,
+};
 use meridian::data::Channel;
 use meridian::health::{Check, Status, review};
 use meridian::holdout::{HeldOutPeriod, Holdout};
 use meridian::model::{MediaEffects, Model, ModelSpec, PriorType};
-use meridian::optimize::{Goal, Optimization, Options, optimize};
+use meridian::optimize::{Goal, ModelShare, Optimization, Options, optimize, optimize_together};
 use meridian::plan::Plan;
 use meridian::prior::Prior;
 use meridian::sample::ChainDraws;
@@ -49,10 +51,15 @@ fn chains(model: &Model, chains: &Value) -> Vec<ChainDraws> {
 
 #[track_caller]
 fn check(what: &str, ours: &[f64], theirs: &Value) {
+    check_within(what, ours, theirs, 1e-7);
+}
+
+#[track_caller]
+fn check_within(what: &str, ours: &[f64], theirs: &Value, tolerance: f64) {
     let theirs = flat(theirs);
     assert_eq!(ours.len(), theirs.len(), "{what}");
     for (i, (a, b)) in ours.iter().zip(&theirs).enumerate() {
-        let same = (a - b).abs() <= 1e-7 * b.abs().max(1e-6) || (a.is_nan() && b.is_nan());
+        let same = (a - b).abs() <= tolerance * b.abs().max(1e-6) || (a.is_nan() && b.is_nan());
         assert!(same, "{what}[{i}] is {a}, expected {b}");
     }
 }
@@ -346,6 +353,67 @@ fn plan_matches_meridian() {
     }
     let history = Options { effect: ChangingEffect::History, ..best };
     assert!(optimize(&a, &history).unwrap_err().to_string().contains("no effect of the past"));
+}
+
+/// The reference's `several`. Meridian reads outcomes from lines between points of the curves.
+#[test]
+fn budget_over_models_matches_meridian() {
+    let expected = &reference()["several"];
+    let spec = ModelSpec { knots: Knots::Count(10), ..Default::default() };
+    let fitted = [false, true, false].iter().zip(expected["draws"].as_array().unwrap());
+    let fitted: Vec<_> = fitted
+        .map(|(organic, draws)| {
+            let model = Model::new(&load_frequency(*organic), &spec).unwrap();
+            let draws = chains(&model, draws);
+            (model, draws)
+        })
+        .collect();
+    let analyzers = fitted.iter().map(|(model, draws)| Analyzer::new(model, draws).unwrap());
+    let mut models: Vec<_> = ["A", "B", "C"].map(String::from).into_iter().zip(analyzers).collect();
+
+    let date = |i: usize| expected["times"][i].as_str().map(String::from);
+    let part = Scope { start: date(0), end: date(1), ..Default::default() };
+    let past = Options { optimize_frequency: false, ..Default::default() };
+    let budget = Options { goal: Goal::FixedBudget(Some(8e7)), scope: part.clone(), ..past.clone() };
+    let limit = Some(vec![0.3]);
+    let roi =
+        Options { goal: Goal::TargetRoi(3.5), max_decrease: limit.clone(), max_increase: limit, ..past };
+    let best = Options { scope: part, max_frequency: Some(6.0), ..Default::default() };
+    for (key, options) in [("budget", &budget), ("roi", &roi), ("best_frequency", &best)] {
+        let result = optimize_together(&models, options).unwrap();
+        for (when, rows) in [("before", &result.before), ("after", &result.after)] {
+            let theirs = &expected["optimize"][key][when];
+            let names: Vec<_> = rows.iter().map(|r| r.channel.as_str()).collect();
+            assert_eq!(serde_json::json!(names[..4]), theirs["channels"]);
+            let same = |field: &str, ours: Vec<f64>, tolerance: f64| {
+                check_within(&format!("{key} {when} {field}"), &ours, &theirs[field], tolerance);
+            };
+            let rows = &rows[..4];
+            same("spend", rows.iter().map(|r| r.spend).collect(), 1e-9);
+            let of_model = |row: fn(&SpendOutcome) -> f64| -> Vec<f64> {
+                let in_model = |m: &ModelShare, name: &str| {
+                    let rows = if when == "before" { &m.before } else { &m.after };
+                    rows.iter().find(|r| r.channel == name).map_or(0.0, row)
+                };
+                result.models.iter().flat_map(|m| names[..4].iter().map(move |n| in_model(m, n))).collect()
+            };
+            same("model_spend", of_model(|r| r.spend), 1e-9);
+            // Meridian's has the best frequency before the optimization too.
+            if (key, when) != ("best_frequency", "before") {
+                same("incremental_outcome", rows.iter().map(|r| r.incremental_outcome).collect(), 1e-6);
+                same("roi", rows.iter().map(|r| r.roi).collect(), 1e-6);
+                same("mroi", rows.iter().map(|r| r.mroi.unwrap()).collect(), 1e-4);
+                same("model_outcome", of_model(|r| r.incremental_outcome.mean), 1e-6);
+            }
+        }
+    }
+
+    let other = Model::new(&load(true, true, 0), &spec).unwrap();
+    let draws =
+        vec![ChainDraws { draws: vec![other.constrain(&vec![0.0; other.dim()])], ..Default::default() }];
+    models[1] = ("D".into(), Analyzer::new(&other, &draws).unwrap());
+    let error = optimize_together(&models, &budget).unwrap_err().to_string();
+    assert!(error.contains("`Channel3` has a frequency in only some"), "{error}");
 }
 
 #[test]

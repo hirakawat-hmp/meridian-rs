@@ -331,6 +331,22 @@ fn a_funnel_from_file_to_budget() {
     let count = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
     assert_eq!(count("SELECT count(*) FROM tool_calls WHERE error_kind = 'busy'"), 1);
     assert_eq!(count("SELECT count(*) FROM tool_calls WHERE tool = 'optimize_budget'"), 4);
+
+    // One budget over two models. They are of the same data, which is worth a warning.
+    let args = json!({ "dataset_id": dataset_id, "name": "Second", "sampling": sampling(10) });
+    let second = server.ok("fit_model", args)["run_id"].clone();
+    let second = server.wait(&second)["model_id"].clone();
+    let mut args = json!({ "model_id": model_id, "other_model_ids": [second], "bounds": [
+        { "channel": "AwarenessVideo", "max_decrease": 0, "max_increase": 0 }] });
+    let joint = server.ok("optimize_budget", args.clone());
+    let spend = |rows: &Value, m: usize| rows[m]["spend"].as_f64().unwrap();
+    assert_eq!(joint["warnings"].as_array().unwrap().len(), 1, "{joint}");
+    assert_eq!(joint["models"][1]["model"], second);
+    assert_eq!(spend(&joint["before"], 2), spend(&joint["after"], 2));
+    assert_eq!(spend(&joint["after"], 0), 2.0 * spend(&joint["models"][1]["after"], 0));
+    args["other_model_ids"] = json!([model_id]);
+    let twice = server.error("optimize_budget", args);
+    assert!(twice.to_string().contains("given twice"), "{twice}");
 }
 
 #[test]

@@ -8,7 +8,6 @@ its priors and its results follow Meridian. How to use it differs.
 
 If the documentation recommends one of these, say that it is not available here.
 
-*   Budgets over several models
 *   Meridian GeoX, Scenario Planner in Looker Studio, and loading models saved
     by the Python package
 
@@ -25,6 +24,7 @@ If the documentation recommends one of these, say that it is not available here.
 | `Analyzer`, `MediaSummary`, `ModelFit` | `get_results` |
 | `Summarizer` | `create_report`, and `create_eda_report` before the fit |
 | `BudgetOptimizer` | `optimize_budget` |
+| `MultiModelBudgetOptimizer` | `optimize_budget` with `other_model_ids`. There are no weekly grids to build, so spend may move as far as `bounds` say. |
 | `save_meridian`, `load_meridian` | Models are kept. `list_items` finds them. |
 
 ## Names and Defaults
