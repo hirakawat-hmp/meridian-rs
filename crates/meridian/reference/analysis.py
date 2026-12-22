@@ -18,7 +18,7 @@ import pandas as pd
 
 import density
 from meridian import backend, constants
-from meridian.analysis import analyzer, optimizer, tensors, visualizer
+from meridian.analysis import analyzer, changepoint_effects, optimizer, tensors, visualizer
 from meridian.analysis.review import checks, configs, results, reviewer
 from meridian.model import context, equations, model, prior_distribution, spec
 from meridian.templates import formatter
@@ -69,7 +69,8 @@ def draws(mmm):
   if ctx.n_non_media_channels:
     out |= {k: p[k] for k in ["contribution_n", "xi_n"]}
     out["gamma_gn_dev"] = (p["gamma_gn"] - p["gamma_n"][:, :, None]) / p["xi_n"][:, :, None]
-  out = density.merge_frequency(out, {})
+  changes = [k for k in p if k.startswith(("zeta_", "varphi_"))]
+  out = density.merge_frequency(density.merge_changepoints(ctx, out | {k: p[k] for k in changes}), {})
   return [[{k: v[c, d].T.ravel().tolist() for k, v in out.items()} for d in range(3)] for c in range(2)]
 
 
@@ -108,13 +109,35 @@ def analyze(a, targets, **scope):
   runs = {"fixed": {}, "roi": dict(fixed_budget=False, target_roi=roi), "mroi": dict(fixed_budget=False, target_mroi=mroi)}
   out["targets"], out["optimize"] = {"roi": roi, "mroi": mroi}, {}
   for name, options in runs.items():
-    result = optimizer.BudgetOptimizer(analyzer=a).optimize(**common, **options)
-    out["optimize"][name] = {
-        when: {"spend": d.spend.values.tolist(), "outcome": d.incremental_outcome.values.tolist(), "roi": d.roi.values.tolist()}
-        for when, d in [("before", result.nonoptimized_data), ("after", result.optimized_data)]
-    }
+    out["optimize"][name] = optimize(a, **common, **options)
     print(name, [[round(x) for x in out["optimize"][name][w]["spend"]] for w in ["before", "after"]], file=sys.stderr)
   return out
+
+
+def optimize(a, **options):
+  result = optimizer.BudgetOptimizer(analyzer=a).optimize(**options)
+  return {
+      when: {"spend": d.spend.values.tolist(), "outcome": d.incremental_outcome.values.tolist(), "roi": d.roi.values.tolist()}
+      for when, d in [("before", result.nonoptimized_data), ("after", result.optimized_data)]
+  }
+
+
+def changepoints():
+  """Over a changepoint of each channel. Has budgets of every effect."""
+  model_spec = spec.ModelSpec(
+      knots=10, changepoints={"Channel1": ["2021-09-06", "2023-01-02"], "Channel3": ["2022-02-07"]})
+  mmm = fit(density.load_data(geo=True, media_only_dates=5), model_spec, seed=8)
+  a = analyzer.Analyzer(meridian=mmm)
+  times = [str(t) for t in mmm.input_data.time.values][20:60]
+  dates = dict(start_date=times[0], end_date=times[-1])
+  effects = {"history": changepoint_effects.History(), "on": changepoint_effects.Interval(date="2021-09-06")}
+  return {
+      "draws": [draws(mmm)],
+      "times": [times[0], times[-1]],
+      "health": health(mmm),
+      **analyze(a, (3.0, 1.5), selected_times=times),
+      "effects": {name: optimize(a, changepoint_effect=e, **dates) for name, e in effects.items()},
+  }
 
 
 def optimal_frequency(a):
@@ -248,6 +271,7 @@ if __name__ == "__main__":
           **analyze(analyzer.Analyzer(meridian=treatments), (3.0, 1.5), selected_geos=["Geo3", "Geo17"],
                     selected_times=times),
       },
+      "changepoints": changepoints(),
       "holdout": {"draws": [draws(holdout)], "health": health(holdout)},
       "prior_types": {
           "draws": [draws(prior_types)],

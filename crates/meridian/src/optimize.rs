@@ -6,7 +6,7 @@ use std::f64::consts::PI;
 use serde::Serialize;
 
 use crate::Result;
-use crate::analysis::{Analyzer, PaidMetrics, Scenario, Scope, frequency_grid};
+use crate::analysis::{Analyzer, ChangingEffect, PaidMetrics, Scenario, Scope, frequency_grid};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Goal {
@@ -22,6 +22,8 @@ pub enum Goal {
 pub struct Options {
     pub goal: Goal,
     pub scope: Scope,
+    /// Of the channels with changepoints, before and after optimization.
+    pub effect: ChangingEffect,
     /// Share of the budget by channel before optimization. `None` is as in the past.
     pub allocation: Option<Vec<f64>>,
     /// How far each channel's spend may fall and rise, as a fraction of its spend before
@@ -42,6 +44,7 @@ impl Default for Options {
         Options {
             goal: Goal::FixedBudget(None),
             scope: Scope::default(),
+            effect: ChangingEffect::default(),
             allocation: None,
             max_decrease: None,
             max_increase: None,
@@ -68,6 +71,7 @@ pub struct Optimization {
 /// over geos and dates.
 pub fn optimize(analyzer: &Analyzer, options: &Options) -> Result<Optimization> {
     let scope = &options.scope;
+    let analyzer = &analyzer.clone().with_effect(&options.effect)?;
     let past = analyzer.spend(&analyzer.selected(scope)?);
     let past_total: f64 = past.iter().sum();
     let (budget, default_change) = match options.goal {

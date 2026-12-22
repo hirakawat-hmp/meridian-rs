@@ -1,17 +1,19 @@
 //! Checks analysis and optimization against Meridian 2.3.0. See `reference/analysis.py`.
 
-use meridian::analysis::{Analyzer, OrganicMetrics, PaidMetrics, Scenario, Scope, Stat};
+use meridian::analysis::{Analyzer, ChangingEffect, OrganicMetrics, PaidMetrics, Scenario, Scope, Stat};
 use meridian::health::{Check, Status, review};
 use meridian::holdout::{HeldOutPeriod, Holdout};
 use meridian::model::{MediaEffects, Model, ModelSpec, PriorType};
-use meridian::optimize::{Goal, Options, optimize};
+use meridian::optimize::{Goal, Optimization, Options, optimize};
 use meridian::prior::Prior;
 use meridian::sample::ChainDraws;
 use meridian::transform::{Decay, Knots};
 use serde_json::Value;
 
 mod sample_data;
-use sample_data::{holdout, load, load_frequency, load_funnel, load_treatments, set_treatment_options};
+use sample_data::{
+    changepoints, holdout, load, load_frequency, load_funnel, load_treatments, set_treatment_options,
+};
 
 const MEDIATOR: &str = "BrandedGQV_control";
 
@@ -134,13 +136,17 @@ fn check_analysis(name: &str, a: &Analyzer, scope: &Scope, expected: &Value) {
     ] {
         let options = Options { goal, scope: scope.clone(), ..Default::default() };
         let result = optimize(a, &options).unwrap();
-        for (when, metrics) in [("before", &result.before), ("after", &result.after)] {
-            let (metrics, expected) = (&metrics[..n_paid], &expected["optimize"][key][when]);
-            let what = format!("{name} {key} {when}");
-            check(&what, &metrics.iter().map(|m| m.spend).collect::<Vec<_>>(), &expected["spend"]);
-            check(&what, &list(metrics.iter().map(|m| m.incremental_outcome)), &expected["outcome"]);
-            check(&what, &list(metrics.iter().map(|m| m.roi)), &expected["roi"]);
-        }
+        check_budget(&format!("{name} {key}"), &result, &expected["optimize"][key]);
+    }
+}
+
+fn check_budget(name: &str, result: &Optimization, expected: &Value) {
+    for (when, metrics) in [("before", &result.before), ("after", &result.after)] {
+        let (metrics, expected) = (&metrics[..metrics.len() - 1], &expected[when]);
+        let what = format!("{name} {when}");
+        check(&what, &metrics.iter().map(|m| m.spend).collect::<Vec<_>>(), &expected["spend"]);
+        check(&what, &list(metrics.iter().map(|m| m.incremental_outcome)), &expected["outcome"]);
+        check(&what, &list(metrics.iter().map(|m| m.roi)), &expected["roi"]);
     }
 }
 
@@ -271,6 +277,29 @@ fn treatments_match_meridian() {
     let scope = Scope { geos, start: date(0), end: date(1), ..Default::default() };
     let a = Analyzer::new(&model, &draws).unwrap();
     check_analysis("treatments", &a, &scope, expected);
+}
+
+#[test]
+fn changepoints_match_meridian() {
+    let expected = &reference()["changepoints"];
+    let by_channel: &[(&str, &[&str])] =
+        &[("Channel1", &["2021-09-06", "2023-01-02"]), ("Channel3", &["2022-02-07"])];
+    let spec =
+        ModelSpec { knots: Knots::Count(10), changepoints: changepoints(by_channel), ..Default::default() };
+    let model = Model::new(&load(true, true, 5), &spec).unwrap();
+    let draws = chains(&model, &expected["draws"][0]);
+    let date = |i: usize| expected["times"][i].as_str().map(String::from);
+    let scope = Scope { start: date(0), end: date(1), ..Default::default() };
+    let a = Analyzer::new(&model, &draws).unwrap();
+    // Budgets are of the latest effect, and the rest is of that of each date.
+    check_analysis("changepoints", &a, &scope, expected);
+    check_health(&a, &expected["health"]);
+    for (key, effect) in
+        [("history", ChangingEffect::History), ("on", ChangingEffect::On("2021-09-06".into()))]
+    {
+        let options = Options { effect, scope: scope.clone(), ..Default::default() };
+        check_budget(key, &optimize(&a, &options).unwrap(), &expected["effects"][key]);
+    }
 }
 
 #[test]

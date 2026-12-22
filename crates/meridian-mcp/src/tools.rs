@@ -5,7 +5,7 @@ use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use meridian::analysis::{Analyzer, Scope};
+use meridian::analysis::{Analyzer, ChangingEffect, Scope};
 use meridian::data::{Columns, InputData};
 use meridian::eda::{Eda, check_priors, explore};
 use meridian::health::review;
@@ -167,6 +167,10 @@ pub struct Optimize {
     pub period: Period,
     /// The geos whose spend to split. All by default.
     pub geos: Option<Vec<String>>,
+    /// Which effect the channels with `changepoints` have, before and after. `latest` by
+    /// default: that of the last changepoint on all dates.
+    #[serde(default)]
+    pub changing_effect: ChangingEffect,
     /// Also move channels with reach and frequency to their best frequency. True by default.
     use_optimal_frequency: Option<bool>,
     max_frequency: Option<f64>,
@@ -463,6 +467,7 @@ pub fn options(args: Optimize, channels: &[&str]) -> Result<Options> {
     };
     Ok(Options {
         goal,
+        effect: args.changing_effect,
         max_decrease: Some(channels.iter().map(|c| bound(c, |b| b.max_decrease)).collect()),
         max_increase: Some(channels.iter().map(|c| bound(c, |b| b.max_increase)).collect()),
         optimize_frequency: args.use_optimal_frequency.unwrap_or(true),

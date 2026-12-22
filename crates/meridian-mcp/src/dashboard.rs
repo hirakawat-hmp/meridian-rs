@@ -15,7 +15,7 @@ use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Router, serve};
-use meridian::analysis::{Scope, SpendGrid};
+use meridian::analysis::{ChangingEffect, Scope, SpendGrid};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -348,12 +348,13 @@ async fn upload(Path(name): Path<String>, body: Bytes) -> Response {
 /// What the scenario planner shows of a model besides the numbers.
 async fn model(Path(id): Path<String>) -> Response {
     answer(|store| {
-        let sql = "SELECT r.name, r.dataset_id, m.summary_json, p.name FROM models m
+        let sql = "SELECT r.name, r.dataset_id, m.summary_json, p.name, r.spec_json FROM models m
                    JOIN runs r ON r.id = m.run_id JOIN datasets d ON d.id = r.dataset_id
                    JOIN projects p ON p.id = d.project_id WHERE m.id = ?1";
-        let read = |r: &rusqlite::Row| Ok([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?]);
-        let [name, dataset_id, summary, project]: [String; 4] = store.find("model", sql, &id, read)?;
+        let read = |r: &rusqlite::Row| Ok([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?]);
+        let [name, dataset_id, summary, project, spec]: [String; 5] = store.find("model", sql, &id, read)?;
         let data = Dataset::load(store, &dataset_id)?.data()?;
+        let spec: Value = from_json(&spec)?;
         Ok(json!({
             "name": name,
             "project": project,
@@ -361,6 +362,8 @@ async fn model(Path(id): Path<String>) -> Response {
             "dates": data.times,
             "outcome": if data.revenue_per_kpi.is_some() { "revenue" } else { "kpi" },
             "has_frequency": data.channels.iter().any(|c| c.frequency.is_some()),
+            // The scenarios then use the latest effect on all dates, so the first is not the past.
+            "has_changepoints": spec["model"]["changepoints"].as_object().is_some_and(|c| !c.is_empty()),
         }))
     })
 }
@@ -386,7 +389,9 @@ async fn scenario(State(app): State<Arc<App>>, Path(id): Path<String>, body: Byt
                 let multipliers: Vec<f64> =
                     (0..=MAX_MULTIPLIER * STEPS).map(|i| i as f64 / STEPS as f64).collect();
                 let fitted = Fitted::load(store, &id)?;
-                let grid = fitted.analyzer()?.spend_grid(&Scope::from(plan.period.clone()), &multipliers)?;
+                // As the recommended budget.
+                let analyzer = fitted.analyzer()?.with_effect(&ChangingEffect::default())?;
+                let grid = analyzer.spend_grid(&Scope::from(plan.period.clone()), &multipliers)?;
                 Planned { model_id: id.clone(), period: plan.period, grid }
             }
         };
