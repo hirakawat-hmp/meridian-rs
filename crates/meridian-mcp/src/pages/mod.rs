@@ -253,7 +253,9 @@ impl Words {
             parts.iter().flatten().map(|p| p.as_str()).collect::<Vec<_>>().join("、")
         };
         for x in &c.channels {
-            out.push(vec![self.name(&x.name), join(&[Some(&x.media), x.frequency.as_ref(), Some(&x.spend)])]);
+            let total = "広告費は合計だけを入力".to_string();
+            let spend = x.spend.name().unwrap_or(&total);
+            out.push(vec![self.name(&x.name), join(&[Some(&x.media), x.frequency.as_ref(), Some(spend)])]);
         }
         for x in &c.organic_media {
             let columns = join(&[Some(&x.media), x.frequency.as_ref()]);

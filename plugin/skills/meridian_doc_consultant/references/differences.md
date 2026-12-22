@@ -31,6 +31,8 @@ If the documentation recommends one of these, say that it is not available here.
 
 *   `non_media_baseline_values` is `treatment_baselines` here, and
     `population_scaled_non_media_channels` is `population_scaled_treatments`.
+*   `media_spend` or `rf_spend` without geos and dates is `{ "total": ... }` as the
+    `spend` of a channel here, and each channel may differ.
 *   `roi_calibration` is a list of periods here, also for channels with reach and
     frequency (`rf_roi_calibration` in Python).
 *   `holdout` takes `random` or `periods`. With `geos`, a period is a

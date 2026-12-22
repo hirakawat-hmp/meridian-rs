@@ -34,9 +34,15 @@ called by.
 | `controls` | Things that the advertiser does not control and that move both the KPI and the spend, such as search demand. May be negative. |
 | `channels` | Paid media. `media` is impressions, clicks or the like. |
 | `frequency` | Average number of times that a person saw the ad. `media` is then the reach. |
+| `spend` | A column, or `{ "total": 120000 }` if only the total of a channel is known. |
 | `non_media_treatments` | What the advertiser does besides media and can change, such as price or promotions. May be negative. Their contribution is reported. |
 | `organic_media` | Media without spend. A full-funnel brand metric goes here. |
 
 A treatment is something the advertiser decides, a control is not. The effect of a
 treatment is linear and without lag, and has no ROI. In a full-funnel model, only
 the model of the KPI has treatments.
+
+A total is for the dates with a KPI, over all geos. It is split in proportion to
+impressions, as if each cost the same. Ask for spend by date first. With a total,
+tell the user that the spend and ROI of single periods or geos rest on this
+assumption.

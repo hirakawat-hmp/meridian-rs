@@ -4,6 +4,7 @@ Run from this directory:
   MERIDIAN_BACKEND=jax uv run --python 3.12 --with google-meridian==2.3.0 density.py
 """
 
+import dataclasses
 import json
 import pathlib
 
@@ -133,6 +134,13 @@ def load_frequency(organic):
       media_spend_to_channel=dict(zip(spend, CHANNELS)),
       **names,
   ).load()
+
+
+def load_total_spend():
+  """`load_frequency(False)`, but with the spend known only in total."""
+  data = load_frequency(organic=False)
+  total = lambda spend: spend.sum(["geo", "time"])
+  return dataclasses.replace(data, media_spend=total(data.media_spend), rf_spend=total(data.rf_spend))
 
 
 def merge_frequency(values, fill):
@@ -316,6 +324,14 @@ if __name__ == "__main__":
           spec.ModelSpec(prior=sampled_slope, knots=10, roi_calibration=CALIBRATION), n_points=2),
       "frequency_calibration": evaluate(
           load_frequency(organic=False),
+          spec.ModelSpec(
+              knots=10,
+              roi_calibration=CALIBRATION,
+              rf_roi_calibration=spec.CalibrationSpec([spec.DateRange("2022-01-03", "2022-06-27")])),
+          n_points=2),
+      # The spend of a period depends on how the total is split.
+      "total_spend": evaluate(
+          load_total_spend(),
           spec.ModelSpec(
               knots=10,
               roi_calibration=CALIBRATION,

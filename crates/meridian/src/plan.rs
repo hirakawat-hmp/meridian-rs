@@ -86,7 +86,9 @@ impl Plan {
                 _ => None,
             };
             let frequency_at = |i: usize| frequency.as_ref().map_or(1.0, |f| f[i]);
-            let (media, spend) = match (read(&names.media, true)?, read(&names.spend, true)?) {
+            let spend_name = names.spend.name();
+            let spend = spend_name.map(|name| read(name, true)).transpose()?.flatten();
+            let (media, spend) = match (read(&names.media, true)?, spend) {
                 (Some(media), Some(spend)) => (media, spend),
                 (Some(media), None) => {
                     let spend = media.iter().enumerate().map(|(i, x)| x * frequency_at(i) * cost).collect();
@@ -100,9 +102,10 @@ impl Plan {
                     (spend.iter().enumerate().map(reach).collect(), spend)
                 }
                 (None, None) => {
+                    let or_spend = spend_name.map_or(String::new(), |name| format!(" or `{name}`"));
                     return Err(format!(
-                        "the plan needs `{}` or `{}` for `{}`; write 0 if it does not run",
-                        names.media, names.spend, c.name
+                        "the plan needs `{}`{or_spend} for `{}`; write 0 if it does not run",
+                        names.media, c.name
                     )
                     .into());
                 }
@@ -146,7 +149,7 @@ mod tests {
             name: name.into(),
             media: name.into(),
             frequency: frequency.map(String::from),
-            spend: format!("{name}_spend"),
+            spend: format!("{name}_spend").into(),
         };
         Columns {
             geo: Some("geo".into()),
