@@ -103,7 +103,33 @@ pub struct ChannelColumns {
     /// Reach, if there is a frequency.
     pub media: String,
     pub frequency: Option<String>,
-    pub spend: String,
+    pub spend: SpendColumn,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged, expecting = "spend must be the name of a column, or an object with its `total`")]
+pub enum SpendColumn {
+    Name(String),
+    /// All spend of the dates with a KPI, if it is not known by geo and date. It is split in
+    /// proportion to media, as if each unit cost the same.
+    Total {
+        total: f64,
+    },
+}
+
+impl SpendColumn {
+    pub fn name(&self) -> Option<&String> {
+        match self {
+            SpendColumn::Name(name) => Some(name),
+            SpendColumn::Total { .. } => None,
+        }
+    }
+}
+
+impl From<String> for SpendColumn {
+    fn from(name: String) -> Self {
+        SpendColumn::Name(name)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -134,7 +160,7 @@ impl InputData {
         let mut names = vec![columns.kpi.as_str()];
         names.extend(revenue_name);
         names.extend(columns.controls.iter().chain(&columns.non_media_treatments).map(String::as_str));
-        names.extend(columns.channels.iter().map(|c| c.spend.as_str()));
+        names.extend(columns.channels.iter().filter_map(|c| c.spend.name()).map(String::as_str));
         let n_non_media = names.len();
         names.extend(columns.population.as_deref());
         let paid = columns.channels.iter().map(|c| (&c.media, &c.frequency));
@@ -214,7 +240,8 @@ impl InputData {
         };
         let controls = named(&columns.controls)?;
         let non_media_treatments = named(&columns.non_media_treatments)?;
-        let spend = columns.channels.iter().map(|_| series(next(), &times)).collect::<Result<Vec<_>>>()?;
+        let spend = |c: &ChannelColumns| c.spend.name().map(|_| series(next(), &times)).transpose();
+        let spend = columns.channels.iter().map(spend).collect::<Result<Vec<_>>>()?;
         // Meridian averages the population of each geo over time, without empty values.
         let population =
             columns.population.as_ref().map(|_| series(next(), &media_times)).transpose()?.map(|p| {
@@ -232,6 +259,16 @@ impl InputData {
             .zip(spend)
             .map(|(c, spend)| {
                 let (media, frequency) = media(&c.frequency)?;
+                let spend = match (&c.spend, spend) {
+                    (SpendColumn::Total { total }, _) => {
+                        let units = |i: usize| media[i] * frequency.as_ref().map_or(1.0, |f| f[i]);
+                        let with_kpi = |i: &usize| i % media_times.len() >= media_only.len();
+                        let units: Vec<f64> = (0..media.len()).filter(with_kpi).map(units).collect();
+                        let all: f64 = units.iter().sum();
+                        units.iter().map(|x| total * x / all).collect()
+                    }
+                    (_, by_date) => by_date.expect("read above"),
+                };
                 Ok(Channel { name: c.name.clone(), media, frequency, spend })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -482,7 +519,7 @@ mod tests {
                 name: "tv".into(),
                 media: "tv".into(),
                 frequency: None,
-                spend: "tv_spend".into(),
+                spend: SpendColumn::Name("tv_spend".into()),
             }],
             organic_media: vec![],
             non_media_treatments: vec![],
@@ -500,6 +537,21 @@ mod tests {
         assert_eq!(data.kpi, [2.0, 3.0, 4.0, 5.0]);
         assert_eq!(data.channels[0].media, [7.0, 6.0, 5.0, 1.0, 2.0, 3.0]);
         assert_eq!(data.population, [10.0, 20.0]);
+    }
+
+    #[test]
+    fn total_spend_follows_impressions() {
+        let mut columns = columns();
+        columns.channels[0].frequency = Some("times".into());
+        columns.channels[0].spend = serde_json::from_str(r#"{"total": 100}"#).unwrap();
+        let csv = "geo,time,kpi,pop,tv,times\n\
+                   a,2024-01-01,,,9,9\na,2024-01-08,2,10,1,2\na,2024-01-15,3,10,2,1\n\
+                   b,2024-01-01,,,9,9\nb,2024-01-08,4,20,0,0\nb,2024-01-15,5,20,2,3\n";
+        let data = InputData::from_csv(csv.as_bytes(), &columns).unwrap();
+        assert_eq!(data.channels[0].spend, [20.0, 20.0, 0.0, 60.0]);
+        columns.channels[0].spend = SpendColumn::Total { total: -1.0 };
+        let negative = InputData::from_csv(csv.as_bytes(), &columns).unwrap_err().to_string();
+        assert!(negative.contains("spend of `tv` must not be negative"), "{negative}");
     }
 
     #[test]

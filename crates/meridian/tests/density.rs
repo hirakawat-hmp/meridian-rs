@@ -9,7 +9,7 @@ use serde_json::Value;
 
 mod sample_data;
 use sample_data::{
-    CONTROLS, changepoints, holdout, load, load_frequency, load_funnel, load_treatments,
+    CONTROLS, changepoints, holdout, load, load_frequency, load_funnel, load_total_spend, load_treatments,
     set_treatment_options,
 };
 
@@ -106,10 +106,11 @@ fn case(name: &str) -> Model {
             spec.priors.slope_m = Some(sampled_slope);
             spec.roi_calibration = calibrations();
         }
-        "frequency_calibration" => {
+        "frequency_calibration" | "total_spend" => {
             spec.roi_calibration = calibrations();
             spec.roi_calibration.push(calibration(Some("Channel3"), "2022-01-03", Some("2022-06-27")));
-            return Model::new(&load_frequency(false), &spec).unwrap();
+            let data = if name == "total_spend" { load_total_spend() } else { load_frequency(false) };
+            return Model::new(&data, &spec).unwrap();
         }
         "national_mroi" => {
             (data.0, spec.knots) = (false, Knots::Default);

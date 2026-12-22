@@ -386,6 +386,16 @@ fn bad_input_is_explained() {
     let expected = json!([[3, "date"], [3, "sales"], [3, "tv"], [4, "date"], [4, "tv_cost"]]);
     assert_eq!(json!(found), expected, "{result}");
     assert_eq!(server.ok("list_items", json!({ "kind": "projects" }))["items"], json!([]));
+
+    // Without the column of the spend, its total is enough.
+    let path = home.join("inbox/total.csv");
+    std::fs::write(&path, "date,sales,tv\n2024-01-01,10,1\n2024-01-08,12,3\n").unwrap();
+    let mut args = json!({ "project": "Demo", "path": path, "name": "Total", "mapping": mapping });
+    args["mapping"]["channels"][0]["spend"] = json!({ "sum": 8 });
+    let wrong = server.error("register_dataset", args.clone());
+    assert!(wrong.to_string().contains("an object with its `total`"), "{wrong}");
+    args["mapping"]["channels"][0]["spend"] = json!({ "total": 8 });
+    assert_eq!(server.ok("register_dataset", args)["summary"]["total_spend"], 8.0);
 }
 
 #[test]
