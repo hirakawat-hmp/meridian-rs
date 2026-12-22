@@ -29,6 +29,8 @@ default, so give only what differs.
 | `hill_before_adstock` | false | Rarely. |
 | `unsaturated_channels` | none | Channels whose effect is linear. |
 | `population_scaled_controls` | none | Controls that grow with population, such as search volume. |
+| `population_scaled_treatments` | none | Non-media treatments that grow with population, such as the number of coupons. |
+| `treatment_baselines` | `"min"` | The value of each non-media treatment that its effect is measured against: `{"discount_rate": {"value": 0}, "price": "max"}`. Set it if the lowest value is unusual, or is not the normal state. Per capita if the treatment is scaled by population. |
 | `media_effects` | `log_normal` | `normal` if a channel may have a negative effect in some geos. |
 | `unique_sigma_for_each_geo` | false | If the noise differs much between geos. |
 | `priors` | Meridian's | Below. |
@@ -47,5 +49,7 @@ default, so give only what differs.
 *   `alpha_m` is the adstock decay, `ec_m` the half-saturation point, `slope_m`
     the slope of the Hill curve, which is 1 by default for channels without
     frequency.
+*   `contribution_n` is the share of the total outcome that each non-media
+    treatment drives over its baseline. It may be negative.
 *   Kinds: `fixed`, `normal`, `half_normal`, `log_normal`, `shifted_log_normal`,
     `uniform`, `truncated_normal`, `beta`.

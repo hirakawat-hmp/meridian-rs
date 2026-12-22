@@ -416,13 +416,15 @@ fn reports_on_awkward_data() {
     // National with a KPI that is no revenue, and by geo with one.
     for (label, geos, names) in [("national", 1, &names[..5]), ("geo", 3, &names[..])] {
         let columns = names.iter().map(|n| format!("{n}_impression,{n}_spend")).collect::<Vec<_>>().join(",");
-        let mut csv = format!("geo,time,people,sales,price,{columns}\n");
+        let mut csv =
+            format!("geo,time,people,sales,price,値引き率（全店・会員限定を含む）,event,{columns}\n");
         for geo in 0..geos {
             for (week, date) in dates.iter().enumerate() {
                 // The third channel never runs in the first weeks.
                 let noise = |k: usize| ((week * 7919 + geo * 104_729 + k * 1299) % 997) as f64 / 997.0;
                 let sales: f64 = 5e5 * (geo + 2) as f64 * (1.0 + noise(99));
-                csv += &format!("g{geo},{date},{},{sales},0.9", 1_000_000 * (geo + 1));
+                let (discount, event) = (0.3 * noise(7), 5.0 - 10.0 * noise(8));
+                csv += &format!("g{geo},{date},{},{sales},0.9,{discount},{event}", 1_000_000 * (geo + 1));
                 for k in 0..names.len() {
                     let media = if k == 2 && week < 9 { 0.0 } else { 1e6 * noise(k) / (k + 1) as f64 };
                     csv += &format!(",{media},{}", media * (0.01 + 0.001 * noise(k + 50)));
@@ -435,6 +437,7 @@ fn reports_on_awkward_data() {
         let channels: Vec<_> = names.iter().map(|n| channel(n)).collect();
         let mut mapping =
             json!({ "time": "time", "kpi": "sales", "kpi_type": "non_revenue", "channels": channels });
+        mapping["non_media_treatments"] = json!(["値引き率（全店・会員限定を含む）", "event"]);
         if geos > 1 {
             mapping["geo"] = json!("geo");
             mapping["population"] = json!("people");
@@ -442,7 +445,8 @@ fn reports_on_awkward_data() {
         }
         let args = json!({ "project": "Demo", "path": path, "name": label.repeat(20), "mapping": mapping });
         let dataset_id = server.ok("register_dataset", args)["dataset_id"].clone();
-        let spec = json!({ "model": { "knots": { "count": 4 } } });
+        let model = json!({ "knots": { "count": 4 }, "treatment_baselines": { "event": { "value": 0.5 } } });
+        let spec = json!({ "model": model });
         let args = json!({ "dataset_id": dataset_id, "spec": spec, "currency": "円" });
         let eda = server.ok("create_eda_report", args.clone());
         assert!(eda["n_pages"].as_u64().unwrap() >= 7, "{eda}");
@@ -452,6 +456,8 @@ fn reports_on_awkward_data() {
         let args = json!({ "dataset_id": dataset_id, "name": label, "spec": spec, "sampling": sampling(20) });
         let run_id = server.ok("fit_model", args)["run_id"].clone();
         let model_id = server.wait(&run_id)["model_id"].clone();
+        let channels = server.ok("get_results", json!({ "model_id": model_id, "kind": "channels" }));
+        assert_eq!(channels["treatments"][1]["channel"], "event", "{channels}");
         let args = json!({ "model_id": model_id, "optimize": {}, "currency": "円" });
         let report = server.ok("create_report", args);
         assert!(std::fs::read(report["pptx_path"].as_str().unwrap()).unwrap().starts_with(b"PK"));

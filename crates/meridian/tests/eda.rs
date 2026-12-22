@@ -7,7 +7,7 @@ use meridian::transform::Knots;
 use serde_json::Value;
 
 mod sample_data;
-use sample_data::{CONTROLS, load, load_frequency};
+use sample_data::{CONTROLS, load, load_frequency, load_treatments, set_treatment_options};
 
 /// The same changes as in the reference.
 fn broken() -> InputData {
@@ -108,6 +108,11 @@ fn checks_match_meridian() {
             "broken" => {
                 spec.population_scaled_controls = vec![CONTROLS[1].into()];
                 broken()
+            }
+            "national_treatment" => load_treatments(false, 0, 1),
+            "treatments" => {
+                set_treatment_options(&mut spec);
+                load_treatments(true, 5, 2)
             }
             _ => panic!("unknown case {name}"),
         };

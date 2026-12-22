@@ -163,6 +163,7 @@ fn trends(series: &[Series], w: &Words, out: &mut Vec<Page>) {
                 "outcome" => format!("{}ごとの{}", w.every(), w.outcome()),
                 "spend" => "広告費".into(),
                 "organic_media" => "費用のない配信量".into(),
+                "treatment" => "施策".into(),
                 _ => "外部要因".into(),
             };
             let number = |v| {
@@ -370,15 +371,20 @@ fn geo_and_time(data: &Data, w: &Words, out: &mut Vec<Page>) {
             ""
         };
         let time = format!("{advice}今の設定は、{n}{every}に{sections}区切り。");
-        let controls = stats.iter().filter(|g| w.columns.controls.contains(&g.variable));
-        let populous = controls.filter(|g| g.population_correlation.abs() > 0.5);
+        let (controls, treatments) = (&w.columns.controls, &w.columns.non_media_treatments);
+        let not_media =
+            stats.iter().filter(|g| controls.contains(&g.variable) || treatments.contains(&g.variable));
+        let populous = not_media.filter(|g| g.population_correlation.abs() > 0.5);
         let people = match populous
             .max_by(|a, b| a.population_correlation.abs().total_cmp(&b.population_correlation.abs()))
         {
-            None => "人口との相関が強い外部要因はない。".into(),
+            None if treatments.is_empty() => "人口との相関が強い外部要因はない。".into(),
+            None => "人口との相関が強い外部要因や施策はない。".into(),
             Some(g) => {
-                let scaled = data.spec["model"]["population_scaled_controls"].as_array();
-                let is_scaled = scaled.is_some_and(|all| all.iter().any(|c| *c == g.variable));
+                let is_scaled = ["population_scaled_controls", "population_scaled_treatments"]
+                    .iter()
+                    .filter_map(|key| data.spec["model"][key].as_array())
+                    .any(|all| all.iter().any(|c| *c == g.variable));
                 let (name, r) = (w.name(&g.variable), decimals(g.population_correlation, 2));
                 if is_scaled {
                     format!("{name}は、人口で割ってから学習する設定。それでも人口との相関が{r}残っている。")
@@ -453,7 +459,8 @@ fn expectations(priors: &super::Priors, spec: &Value, w: &Words, out: &mut Vec<P
         priors.contributions.iter().map(|(name, v)| (name.as_str(), v.unwrap_or(0.0))).collect();
     shares.sort_by(|a, b| b.1.total_cmp(&a.1));
     let total: f64 = shares.iter().map(|s| s.1).sum();
-    let what = if w.columns.organic_media.is_empty() { "広告" } else { "広告など" };
+    let only_ads = w.columns.organic_media.is_empty() && w.columns.non_media_treatments.is_empty();
+    let what = if only_ads { "広告" } else { "広告など" };
     let title = format!("学習前の想定では、{what}が{}の{}を占める", w.outcome(), percent(total, 0));
     let max = shares[0].1.max(0.01);
     let ticks = crate::slide::ticks(max * 100.0);

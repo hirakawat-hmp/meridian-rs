@@ -1,6 +1,7 @@
 //! Meridian's simulated data; see `tests/data/README.md`.
 
 use meridian::data::{ChannelColumns, Columns, InputData, KpiType, OrganicColumns};
+use meridian::model::{MediaEffects, ModelSpec, TreatmentBaseline};
 
 pub const CONTROLS: [&str; 2] = ["competitor_activity_score_control", "sentiment_score_control"];
 
@@ -24,8 +25,26 @@ pub fn load(geo: bool, revenue: bool, media_only_dates: usize) -> InputData {
             })
             .collect(),
         organic_media: vec![],
+        non_media_treatments: vec![],
     };
     InputData::from_csv(blank_early_dates(&csv, media_only_dates).as_bytes(), &columns).unwrap()
+}
+
+/// With the last `n` controls taken for non-media treatments.
+#[allow(dead_code)]
+pub fn load_treatments(geo: bool, media_only_dates: usize, n: usize) -> InputData {
+    let mut data = load(geo, true, media_only_dates);
+    data.non_media_treatments = data.controls.split_off(CONTROLS.len() - n);
+    data
+}
+
+/// The other settings of the reference's `TREATMENT_OPTIONS`.
+#[allow(dead_code)]
+pub fn set_treatment_options(spec: &mut ModelSpec) {
+    spec.media_effects = MediaEffects::Normal;
+    spec.population_scaled_treatments = vec![CONTROLS[0].into()];
+    let baselines = [TreatmentBaseline::Max, TreatmentBaseline::Value(0.3)];
+    spec.treatment_baselines = CONTROLS.map(String::from).into_iter().zip(baselines).collect();
 }
 
 /// The data of a stage of Meridian's full-funnel notebook.
@@ -59,6 +78,7 @@ pub fn load_funnel(stage: usize) -> InputData {
             .map(|media| OrganicColumns { name: media.clone(), media, frequency: None })
             .into_iter()
             .collect(),
+        non_media_treatments: vec![],
     };
     InputData::from_csv(std::fs::File::open(path).unwrap(), &columns).unwrap()
 }
@@ -89,6 +109,7 @@ pub fn load_frequency(organic: bool) -> InputData {
         organic_media: (n_paid..4)
             .map(|i| OrganicColumns { name: format!("Channel{i}"), media: media(i), frequency: frequency(i) })
             .collect(),
+        non_media_treatments: vec![],
     };
     InputData::from_csv(std::fs::File::open(path).unwrap(), &columns).unwrap()
 }

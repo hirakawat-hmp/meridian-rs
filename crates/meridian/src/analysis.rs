@@ -102,16 +102,18 @@ pub struct PaidMetrics {
     pub effectiveness: Option<Stat>,
 }
 
+/// Of an organic channel or a non-media treatment.
 #[derive(Debug, Clone, Serialize)]
 pub struct OrganicMetrics {
     pub channel: String,
     pub incremental_outcome: Stat,
     /// Percentage of the expected outcome.
     pub pct_of_contribution: Stat,
+    /// Incremental outcome per unit of the media or treatment.
     pub effectiveness: Stat,
 }
 
-/// Expected outcome with all media at 0.
+/// Expected outcome with all media at 0 and all non-media treatments at their baseline.
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct Baseline {
     pub outcome: Stat,
@@ -391,20 +393,44 @@ impl<'a> Analyzer<'a> {
     /// The effect of each organic channel in the final-stage model.
     pub fn organic_metrics(&self, scope: &Scope) -> Result<Vec<OrganicMetrics>> {
         let n_paid = self.model.data.channels.len();
-        let weights = self.weights(scope)?;
         let impressions = self.impressions(&self.selected(scope)?);
+        let names = self.model.data.organic_media.iter().map(|c| c.name.as_str());
+        let organic = names.zip(impressions[n_paid..].iter().copied()).collect();
+        self.unpaid_metrics(scope, organic, |i, theta, weights| {
+            path(self.model, theta, n_paid + i, weights).outcome(Scenario::default())
+        })
+    }
+
+    /// What each non-media treatment adds over its baseline. Negative if it lowers the outcome.
+    pub fn treatment_metrics(&self, scope: &Scope) -> Result<Vec<OrganicMetrics>> {
+        let selected = self.selected(scope)?;
+        let total = |x: &[f64]| x.iter().zip(&selected).filter(|(_, s)| **s).map(|(x, _)| x).sum();
+        let all = self.model.data.non_media_treatments.iter();
+        let treatments = all.map(|t| (t.name.as_str(), total(&t.values))).collect();
+        self.unpaid_metrics(scope, treatments, |n, theta, weights| {
+            self.model.treatment_outcome(n, theta, weights)
+        })
+    }
+
+    /// `of` has the name and total units of each. `outcome` takes its position, a draw and the
+    /// outcome per unit of the scaled KPI.
+    fn unpaid_metrics(
+        &self,
+        scope: &Scope,
+        of: Vec<(&str, f64)>,
+        outcome: impl Fn(usize, &[f64], &[f64]) -> f64 + Sync,
+    ) -> Result<Vec<OrganicMetrics>> {
+        let weights = self.weights(scope)?;
         let expected = self.mean_expected_outcome(scope)?;
-        let rows = self.model.data.organic_media.iter().enumerate().map(|(i, c)| {
-            let m = n_paid + i;
-            let draws =
-                self.per_draw(|i| path(self.model, self.draws[i], m, &weights).outcome(Scenario::default()));
+        let rows = of.into_iter().enumerate().map(|(i, (name, units))| {
+            let draws = self.per_draw(|draw| outcome(i, self.draws[draw], &weights));
             let stat =
                 |divisor: f64| Stat::new(draws.iter().map(|d| d / divisor).collect(), scope.confidence_level);
             OrganicMetrics {
-                channel: c.name.clone(),
+                channel: name.into(),
                 incremental_outcome: stat(1.0),
                 pct_of_contribution: stat(expected / 100.0),
-                effectiveness: stat(impressions[m]),
+                effectiveness: stat(units),
             }
         });
         Ok(rows.collect())
@@ -770,16 +796,18 @@ impl<'a> Analyzer<'a> {
         pull_through_adstock(weights, n_times, n_times, &decay, &coefficients)
     }
 
-    /// Expected outcome of a draw, given the observed media or none.
+    /// Expected outcome of a draw, given the observed media and treatments or the baseline.
     fn expected_outcome(&self, draw: usize, weights: &[f64], with_media: bool) -> f64 {
         let is_mediator = |m: usize| self.mediators.iter().any(|x| x.channel == m);
-        let own = expected_outcome(self.model, self.draws[draw], weights, |m| with_media && !is_mediator(m));
+        let own = expected_outcome(self.model, self.draws[draw], weights, !with_media, |m| {
+            with_media && !is_mediator(m)
+        });
         // The mediator is what its own model expects. As in Meridian, organic media there
-        // stays as observed.
+        // stays as observed. So do treatments.
         let through = self.mediators.iter().map(|x| {
             let weights = self.mediator_weights(x, draw, weights);
             let n_paid = x.model.data.channels.len();
-            expected_outcome(x.model, x.draws[draw], &weights, |m| with_media || m >= n_paid)
+            expected_outcome(x.model, x.draws[draw], &weights, false, |m| with_media || m >= n_paid)
         });
         own + through.sum::<f64>()
     }
@@ -787,7 +815,7 @@ impl<'a> Analyzer<'a> {
     /// Expected outcome of this model alone, `[geo][time]`.
     pub(crate) fn own_outcome(&self, draw: usize, weights: &[f64]) -> Vec<f64> {
         let (model, theta) = (self.model, self.draws[draw]);
-        let mut y = model.expected_without_media(theta);
+        let mut y = model.expected_without_media(theta, false);
         for m in 0..model.media.len() {
             let c = model.channel_forward(m, theta);
             for ((y, x), beta) in
@@ -848,10 +876,20 @@ fn parallel<T: Send>(n: usize, f: impl Fn(Range<usize>) -> T + Sync) -> Vec<T> {
     })
 }
 
-fn expected_outcome(model: &Model, theta: &[f64], weights: &[f64], includes: impl Fn(usize) -> bool) -> f64 {
+fn expected_outcome(
+    model: &Model,
+    theta: &[f64],
+    weights: &[f64],
+    at_baseline: bool,
+    includes: impl Fn(usize) -> bool,
+) -> f64 {
     let center = model.kpi_mean / model.kpi_sd;
-    let fixed: f64 =
-        model.expected_without_media(theta).iter().zip(weights).map(|(y, w)| w * (y + center)).sum();
+    let fixed: f64 = model
+        .expected_without_media(theta, at_baseline)
+        .iter()
+        .zip(weights)
+        .map(|(y, w)| w * (y + center))
+        .sum();
     let channels = (0..model.media.len()).filter(|m| includes(*m));
     fixed + channels.map(|m| path(model, theta, m, weights).outcome(Scenario::default())).sum::<f64>()
 }
