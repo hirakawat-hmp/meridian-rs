@@ -288,6 +288,7 @@ function dashboard(env) {
     const state = { start: query.get("start"), end: query.get("end"), m: query.get("m")?.split(",").map(Number) ?? null };
     const period = () => ({ start: state.start, end: state.end });
     const failed = model.summary.warnings.some(w => w.status === "fail");
+    const changes = model.has_changepoints, base = changes ? "過去と同じ配分" : "過去";
     let past, plan, after = null, times = null, cells = [];
 
     const title = el("h1", {}, "計算しています…"), lead = el("p", {}, "期間を変えたときと最初だけ、数秒かかります。");
@@ -301,7 +302,7 @@ function dashboard(env) {
     reset.onclick = () => { state.m = state.m.map(() => 1); update(); };
     const plot = el("div"), sums = el("div"), advice = el("div", { className: "advice", role: "status" });
     const body = wide("", el("div", { className: "tools" }, el("span", { className: "sub" }, "期間"), pick("start", "開始"), "〜", pick("end", "終了"), reset), plot, sums,
-      el("p", { className: "note", style: { marginTop: "8px" } }, `縦線は平均、帯は90%の確率で入る範囲、破線は過去の平均。広告を出す地域と時期の割合、単価、頻度は過去のままとして計算。`),
+      el("p", { className: "note", style: { marginTop: "8px" } }, `縦線は平均、帯は90%の確率で入る範囲、破線は${base}の平均。広告を出す地域と時期の割合、単価、頻度は過去のままとして計算。${changes ? "途中で変わる広告効果は、最後の値を使った。" : ""}`),
       el("section", { style: { marginTop: "14px", paddingBottom: "16px" } }, el("h2", {}, "おすすめの配分"), adviceForm(), advice));
     main.replaceChildren(el("div", { className: "head" }, wide("top", el("div", { ariaLive: "polite" }, title, lead,
       failed ? el("p", { className: "red" }, "このモデルには基準外の確認項目があります。この見込みは使わず、学習し直してください。") : null))), body);
@@ -349,7 +350,7 @@ function dashboard(env) {
     }
     function totals() {
       const b = past.at(-1), n = plan.at(-1), r = after?.at(-1);
-      const lines = [["過去の実績", b], ["いまの条件", n, "now"], ...(r ? [["おすすめ", r]] : [])];
+      const lines = [[changes ? base : "過去の実績", b], ["いまの条件", n, "now"], ...(r ? [["おすすめ", r]] : [])];
       const high = Math.max(...lines.map(l => l[1].incremental_outcome.ci_high));
       if (high > topSum) topSum = nice(high * 1.05);
       sums.replaceChildren(el("div", { className: "scroll", style: { marginTop: "16px" } }, el("table", { className: "plan sum" }, cols(), headRow("合計", "", axis(topSum)),
@@ -359,8 +360,8 @@ function dashboard(env) {
       const more = n.incremental_outcome.mean - b.incremental_outcome.mean, paid = n.spend - b.spend;
       const same = state.m.every(m => m === 1), about = x => Math.abs(x) < b.incremental_outcome.mean * .001;
       reset.disabled = same;
-      title.textContent = same ? `過去の配分では、広告が${noun}を${gain(b.incremental_outcome.mean)}生んだ`
-        : about(more) ? `${noun}は、過去とほとんど変わらない見込み` : `${noun}は、過去より${gain(Math.abs(more))}${more > 0 ? "増える" : "減る"}見込み`;
+      title.textContent = same ? `${changes ? `${base}なら` : "過去の配分では"}、広告が${noun}を${gain(b.incremental_outcome.mean)}${changes ? "生む見込み" : "生んだ"}`
+        : about(more) ? `${noun}は、${base}とほとんど変わらない見込み` : `${noun}は、${base}より${gain(Math.abs(more))}${more > 0 ? "増える" : "減る"}見込み`;
       lead.textContent = same ? "つまみを動かすと、見込みが変わります。"
         : Math.abs(paid) < b.spend * .001 ? `広告費は${cash(b.spend)}のまま。`
         : `広告費は${cash(Math.abs(paid))}${paid > 0 ? "増えて" : "減って"}${cash(n.spend)}。` + (!isMoney ? "" : paid > 0 && more < paid ? "増やす広告費のほうが、増える売上より大きい。" : more < 0 && more > paid ? "減らせる広告費のほうが、減る売上より大きい。" : "");
@@ -419,7 +420,7 @@ function dashboard(env) {
       const use = el("button", { type: "button" }, "つまみをおすすめに合わせる");
       use.onclick = () => { state.m = times.map(t => Math.min(2, Number(t.toFixed(4)))); update(); };
       const list = result.after.slice(0, -1).map((p, i) => `${p.channel} ${cash(p.spend)}（${times[i].toFixed(2)}倍${often && result.frequency[i] ? `、頻度${result.frequency[i].toFixed(1)}` : ""}）`).join("、");
-      advice.replaceChildren(el("div", {}, el("b", {}, `この配分なら、${noun}が過去より${gain(Math.abs(more))}${more >= 0 ? "増える" : "減る"}見込み`),
+      advice.replaceChildren(el("div", {}, el("b", {}, `この配分なら、${noun}が${base}より${gain(Math.abs(more))}${more >= 0 ? "増える" : "減る"}見込み`),
         el("p", {}, list), el("p", { className: "note" }, "つまみの下の三角が、おすすめの位置です。配分は平均の見込みから計算したもので、配分そのものの不確かさは示していません。"
           + (often ? "つまみは過去の頻度のままで計算するため、合わせても見込みは少し変わります。" : "") + (beyond ? "過去の2倍を超えるチャネルは、合わせると2倍に留まります。" : ""))), use);
     }
