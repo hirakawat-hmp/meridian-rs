@@ -14,8 +14,8 @@
 ```
 
 Only `model_id` is needed. `geos` limits the results to some geos, but not the
-pages on the data and the checks. Without a `period` or `geos` of its own,
-`optimize` takes those of the report. `names` maps names in the data to those to show.
+pages on the data and the checks. `optimize` is for the same geos, and for the
+same period unless it has its own. `names` maps names in the data to those to show.
 
 The result has the `path` of the HTML file and the `pptx_path` of the PowerPoint
 file with the same pages. With a `template_path`, there is only the HTML file.
