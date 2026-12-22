@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
 
 use crate::Result;
-use crate::data::{Channel, ChannelColumns, Columns, InputData, check_dates, day_number};
+use crate::data::{Channel, ChannelColumns, Columns, InputData, KpiType, check_dates, day_number};
 
 #[derive(Debug, Clone)]
 pub struct Plan {
@@ -47,7 +47,9 @@ impl Plan {
         check_dates(&times)?;
         // The lag of media is in periods of the data.
         let gap = |t: &[String]| Some(day_number(t.get(1)?)? - day_number(&t[0])?);
-        if gap(&times).zip(gap(&past.times)).is_some_and(|(a, b)| (a - b).abs() > 3) {
+        // Months are 28 to 31 days long.
+        let differ = |(a, b): (i64, i64)| if b < 28 { a != b } else { (a - b).abs() > 3 };
+        if gap(&times).zip(gap(&past.times)).is_some_and(differ) {
             return Err("the dates of the plan must be as far apart as those of the data".into());
         }
 
@@ -117,7 +119,9 @@ impl Plan {
         let revenue_per_kpi = match &past.revenue_per_kpi {
             None => None,
             Some(r) => {
-                let given = columns.revenue_per_kpi.as_ref().map(|name| read(name, false)).transpose()?;
+                // As for the data, the column does not count if the KPI is revenue.
+                let name = columns.revenue_per_kpi.as_ref().filter(|_| columns.kpi_type != KpiType::Revenue);
+                let given = name.map(|name| read(name, false)).transpose()?;
                 let revenue: f64 = past.kpi.iter().zip(r).map(|(kpi, r)| kpi * r).sum();
                 let average = revenue / past.kpi.iter().sum::<f64>();
                 Some(given.flatten().unwrap_or_else(|| vec![average; past.geos.len() * times.len()]))
@@ -142,7 +146,6 @@ fn past_averages(c: &Channel, past: &InputData) -> (f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::KpiType;
 
     fn columns() -> Columns {
         let channel = |name: &str, frequency: Option<&str>| ChannelColumns {
@@ -186,12 +189,21 @@ mod tests {
     }
 
     #[test]
+    fn a_kpi_in_revenue_has_no_other_value() {
+        let columns = Columns { kpi_type: KpiType::Revenue, ..columns() };
+        let past = InputData { revenue_per_kpi: Some(vec![1.0; 4]), ..past() };
+        let csv = "time,tv,web,value\n2024-01-15,1,1,5\n";
+        let plan = Plan::from_csv(csv.as_bytes(), &columns, &past).unwrap();
+        assert_eq!(plan.revenue_per_kpi, Some(vec![1.0; 2]));
+    }
+
+    #[test]
     fn rejects_a_plan_that_does_not_fit() {
         let error = |csv: &str| Plan::from_csv(csv.as_bytes(), &columns(), &past()).unwrap_err().to_string();
         for (csv, message) in [
             ("time,tv\n2024-01-15,1\n", "needs `web` or `web_spend`"),
             ("time,tv,web\n2024-01-15,1,\n", "`web` must be a number"),
-            ("time,tv,web\n2024-01-15,1,1\n2024-01-16,1,1\n", "as far apart"),
+            ("time,tv,web\n2024-01-15,1,1\n2024-01-20,1,1\n", "as far apart"),
             ("geo,time,tv,web\na,2024-01-15,1,1\n", "no row for b"),
             ("geo,time,tv,web\nc,2024-01-15,1,1\n", "`c`"),
         ] {
