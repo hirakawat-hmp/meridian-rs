@@ -410,7 +410,7 @@ async fn scenario(State(app): State<Arc<App>>, Path(id): Path<String>, body: Byt
 async fn recommend(Path(id): Path<String>, body: Bytes) -> Response {
     let work = |store: &Store| {
         let args: Optimize = serde_json::from_slice(&body).map_err(|e| Error::invalid(e.to_string()))?;
-        budget(&Fitted::load(store, &id)?, args)
+        budget(&Fitted::load(store, &id)?, args, None)
     };
     tokio::task::block_in_place(|| answer(work))
 }

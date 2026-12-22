@@ -5,6 +5,7 @@ use serde::Serialize;
 
 use crate::Result;
 use crate::analysis::{Analyzer, ChangingEffect, PaidMetrics, Scenario, Scope, frequency_grid};
+use crate::plan::Plan;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Goal {
@@ -19,6 +20,9 @@ pub enum Goal {
 #[derive(Debug, Clone)]
 pub struct Options {
     pub goal: Goal,
+    /// Media to optimize in place of that of the past. "Past" then means the plan, here and in the
+    /// result.
+    pub plan: Option<Plan>,
     pub scope: Scope,
     /// Of the channels with changepoints, before and after optimization.
     pub effect: ChangingEffect,
@@ -41,6 +45,7 @@ impl Default for Options {
     fn default() -> Self {
         Options {
             goal: Goal::FixedBudget(None),
+            plan: None,
             scope: Scope::default(),
             effect: ChangingEffect::default(),
             allocation: None,
@@ -69,7 +74,12 @@ pub struct Optimization {
 /// over geos and dates.
 pub fn optimize(analyzer: &Analyzer, options: &Options) -> Result<Optimization> {
     let scope = &options.scope;
-    let analyzer = &analyzer.clone().with_effect(&options.effect)?;
+    let mut analyzer = analyzer.clone().with_effect(&options.effect)?;
+    let models = options.plan.as_ref().map(|plan| analyzer.models_on(plan)).transpose()?;
+    if let Some(models) = &models {
+        analyzer = analyzer.with_models(models);
+    }
+    let analyzer = &analyzer;
     let past = analyzer.spend(&analyzer.selected(scope)?);
     let past_total: f64 = past.iter().sum();
     let (budget, default_change) = match options.goal {

@@ -226,6 +226,21 @@ fn a_funnel_from_file_to_budget() {
     let spend = |when: &str, m: usize| budget[when][m]["spend"].clone();
     assert_eq!(spend("before", 2), spend("after", 2));
     assert_ne!(spend("before", 0), spend("after", 0));
+    // Of dates to come, by spend alone and for all geos together.
+    let mapping = funnel_mapping();
+    let channels = mapping["channels"].as_array().unwrap();
+    let line = |first: &str, of: &dyn Fn(&Value) -> String| {
+        let rest: Vec<String> = channels.iter().map(of).collect();
+        format!("{first},{}\n", rest.join(","))
+    };
+    let spends = line("time", &|c| c["spend"].as_str().unwrap().into());
+    let plan = home.join("inbox/plan.csv");
+    let rows = ["2030-01-07", "2030-01-14"].map(|date| line(date, &|_| "50000".into()));
+    std::fs::write(&plan, spends + &rows.concat()).unwrap();
+    let args = json!({ "model_id": model_id, "plan_path": plan });
+    let planned = server.ok("optimize_budget", args);
+    assert_eq!(planned["before"][0]["spend"], 100_000, "{planned}");
+    assert!(planned["before"][2]["incremental_outcome"]["mean"].is_number(), "{planned}");
     let both = json!({ "model_id": model_id, "budget": 1, "target_roi": 1 });
     assert_eq!(server.error("optimize_budget", both)["error"], "invalid_input");
 
@@ -308,7 +323,7 @@ fn a_funnel_from_file_to_budget() {
     let db = rusqlite::Connection::open(home.join("meridian.db")).unwrap();
     let count = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
     assert_eq!(count("SELECT count(*) FROM tool_calls WHERE error_kind = 'busy'"), 1);
-    assert_eq!(count("SELECT count(*) FROM tool_calls WHERE tool = 'optimize_budget'"), 3);
+    assert_eq!(count("SELECT count(*) FROM tool_calls WHERE tool = 'optimize_budget'"), 4);
 }
 
 #[test]

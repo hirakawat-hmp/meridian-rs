@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::Result;
 use crate::data::{InputData, Media, Series, mean};
 use crate::holdout::{Holdout, by_period};
+use crate::plan::Plan;
 use crate::prior::{Prior, ln_normal_tail};
 use crate::sample::ChainDraws;
 use crate::transform::{
@@ -267,7 +268,9 @@ pub const PARAMETERS: [&str; 23] = [
 
 #[derive(Debug, Clone)]
 pub struct Model {
-    pub(crate) data: InputData,
+    /// The fitted model, if this one is that model on the dates of a plan.
+    pub(crate) fitted: Option<Box<Model>>,
+    pub data: InputData,
     pub(crate) n_geos: usize,
     pub(crate) n_times: usize,
     pub(crate) n_media_times: usize,
@@ -632,6 +635,7 @@ impl Model {
         let baseline_limit = spec.positive_total_baseline.then(limit).transpose()?;
 
         Ok(Model {
+            fitted: None,
             data: data.clone(),
             n_geos,
             n_times,
@@ -663,6 +667,33 @@ impl Model {
             free,
             offsets,
         })
+    }
+
+    /// This model with the paid media of a plan. It only knows the effect of paid channels: the rest
+    /// of the outcome is unknown on dates to come. Media before the plan is left out.
+    pub(crate) fn on(&self, plan: &Plan) -> Result<Model> {
+        let n_times = plan.times.len();
+        let nothing = vec![0.0; self.n_geos * n_times];
+        let mut data = self.data.clone();
+        data.times = plan.times.clone();
+        data.media_times = plan.times.clone();
+        data.kpi = nothing.clone();
+        data.revenue_per_kpi = plan.revenue_per_kpi.clone();
+        data.controls.clear();
+        data.non_media_treatments.clear();
+        for c in &mut data.channels {
+            let planned = plan.channels.iter().find(|p| p.name == c.name);
+            *c = planned.ok_or_else(|| format!("the plan lacks `{}`", c.name))?.clone();
+        }
+        for c in &mut data.organic_media {
+            c.media = nothing.clone();
+            c.frequency = c.frequency.as_ref().map(|_| nothing.clone());
+        }
+        let scaled =
+            |(m, scale): (Media, &f64)| per_capita(&data, m.units).iter().map(|x| x / scale).collect();
+        let media = data.media().zip(&self.media_scale).map(scaled).collect();
+        let fitted = Some(Box::new(self.clone()));
+        Ok(Model { fitted, data, n_times, n_media_times: n_times, media, ..self.clone() })
     }
 
     /// Number of sampled parameters.
@@ -1029,7 +1060,9 @@ impl Model {
     /// `of` for all.
     pub(crate) fn coefficients(&self, m: usize, beta: &[f64], of: Option<usize>) -> Vec<f64> {
         let intervals = &self.intervals[m];
-        let interval = |t: usize| intervals.partition_point(|i| i.end <= of.unwrap_or(t));
+        // A plan may have more dates than the fitted model, whose dates these are.
+        let last = intervals.len() - 1;
+        let interval = |t: usize| intervals.partition_point(|i| i.end <= of.unwrap_or(t)).min(last);
         let by_time: Vec<usize> = (0..self.n_times).map(interval).collect();
         beta.chunks(intervals.len()).flat_map(|beta| by_time.iter().map(|k| beta[*k])).collect()
     }
@@ -1039,6 +1072,9 @@ impl Model {
         let at = |block: usize| theta[self.offsets[block] + m];
         let transform = |media: &Vec<f64>| self.transform(m, theta, media, self.frequency(m));
         let transformed = transform(&self.media[m]);
+        if let Some(fitted) = &self.fitted {
+            return ChannelPass { transformed, ..fitted.channel_forward(m, theta) };
+        }
         let eta = at(ETA);
         let dev = &theta[self.offsets[BETA_DEV] + m * n_geos..][..n_geos];
         let varphi = self.changes(m).map_or(vec![0.0], |(first, zeta)| {

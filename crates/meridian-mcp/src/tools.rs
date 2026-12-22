@@ -10,6 +10,7 @@ use meridian::eda::{Eda, check_priors, explore};
 use meridian::health::review;
 use meridian::model::Model;
 use meridian::optimize::{Goal, Options, optimize};
+use meridian::plan::Plan;
 use meridian::sample::SampleSettings;
 use meridian::transform::Knots;
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -145,6 +146,9 @@ pub struct Bound {
 #[serde(deny_unknown_fields)]
 struct OptimizeBudget {
     model_id: String,
+    /// A CSV of media or spend on dates to come, with the column names of the dataset. `before` is
+    /// then what the plan is expected to bring, and `period` is of the plan.
+    plan_path: Option<String>,
     #[serde(flatten)]
     optimize: Optimize,
 }
@@ -307,11 +311,18 @@ impl Server {
     }
 
     #[tool(
-        description = "Splits a budget over the paid channels for the highest incremental outcome, or finds the spend that meets a target ROI. The split rests on mean response, so it comes without uncertainty of its own",
+        description = "Splits a budget over the paid channels for the highest incremental outcome, or finds the spend that meets a target ROI. With a plan_path, does so for a plan of dates to come, and forecasts what the plan brings. The split rests on mean response, so it comes without uncertainty of its own",
         annotations(read_only_hint = true)
     )]
     fn optimize_budget(&self, Parameters(args): Parameters<OptimizeBudget>) -> CallToolResult {
-        answer(|store| budget(&Fitted::load(store, &args.model_id)?, args.optimize))
+        answer(|store| {
+            let fitted = Fitted::load(store, &args.model_id)?;
+            let plan = args.plan_path.map(|path| -> Result<Plan> {
+                let file = std::fs::File::open(dataset::allowed(store, &path, "csv")?)?;
+                Ok(Plan::from_csv(file, &fitted.mapping, &fitted.model.data)?)
+            });
+            budget(&fitted, args.optimize, plan.transpose()?)
+        })
     }
 
     #[tool(
@@ -444,10 +455,10 @@ pub fn results(fitted: &Fitted, kind: ResultKind, scope: &Scope) -> Result<Value
     })
 }
 
-pub fn budget(fitted: &Fitted, args: Optimize) -> Result<Value> {
+pub fn budget(fitted: &Fitted, args: Optimize, plan: Option<Plan>) -> Result<Value> {
     let analyzer = fitted.analyzer()?;
-    let channels = analyzer.paid_channels();
-    Ok(to_json(&optimize(&analyzer, &options(args, &channels)?)?))
+    let options = Options { plan, ..options(args, &analyzer.paid_channels())? };
+    Ok(to_json(&optimize(&analyzer, &options)?))
 }
 
 pub fn options(args: Optimize, channels: &[&str]) -> Result<Options> {

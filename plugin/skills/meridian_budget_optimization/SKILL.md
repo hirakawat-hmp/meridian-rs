@@ -45,7 +45,9 @@ anything else.
     *   **Bounds**: how far each channel may move. Ask for contracts and minimum
         spends.
     *   **Period**: whose spend and response to use (default: all dates). For a
-        plan of a quarter, a recent or similar period is often better.
+        plan of a quarter, a recent or similar period is often better. If the
+        user has planned media, spend or unit costs for dates to come, write
+        them to a CSV and pass it as `plan_path`.
     *   **Geos**: whose spend to split (default: all geos).
     *   **Frequency**: whether channels with reach and frequency also move to
         their best frequency (default: yes).

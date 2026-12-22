@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::Result;
 use crate::data::{Media, mean};
 use crate::model::Model;
+use crate::plan::Plan;
 use crate::sample::ChainDraws;
 use crate::transform::{adstock, adstock_back, dot, hill};
 
@@ -91,7 +92,7 @@ pub struct PaidMetrics {
     /// Spend per 1000 impressions.
     pub cpm: f64,
     pub incremental_outcome: Stat,
-    /// Percentage of the expected outcome.
+    /// Percentage of the expected outcome. NaN for a plan.
     pub pct_of_contribution: Stat,
     pub roi: Stat,
     /// Spend per incremental unit of KPI.
@@ -329,6 +330,30 @@ impl<'a> Analyzer<'a> {
         Ok(self)
     }
 
+    /// The models of this one on the dates of a plan, for [`Self::with_models`].
+    pub(crate) fn models_on(&self, plan: &Plan) -> Result<Vec<Model>> {
+        if self.effects_of.is_none() && self.model.has_changepoints() {
+            return Err(
+                "a plan has no effect of the past on each date; use the latest or that of a date".into()
+            );
+        }
+        std::iter::once(self.model)
+            .chain(self.mediators.iter().map(|m| m.model))
+            .map(|m| m.on(plan))
+            .collect()
+    }
+
+    /// With the same draws, and with one model for this one and for each mediator.
+    pub(crate) fn with_models<'b>(&self, models: &'b [Model]) -> Analyzer<'b>
+    where
+        'a: 'b,
+    {
+        let mut out: Analyzer<'b> = self.clone();
+        out.model = &models[0];
+        out.mediators.iter_mut().zip(&models[1..]).for_each(|(m, model)| m.model = model);
+        out
+    }
+
     pub fn paid_channels(&self) -> Vec<&'a str> {
         self.model.data.channels.iter().map(|c| c.name.as_str()).collect()
     }
@@ -393,7 +418,9 @@ impl<'a> Analyzer<'a> {
             impressions[m] *= scenario.multiplier;
         }
         impressions.truncate(n);
-        let expected = self.mean_expected_outcome(scope)?;
+        // Unknown on the dates of a plan.
+        let expected =
+            if self.model.fitted.is_some() { f64::NAN } else { self.mean_expected_outcome(scope)? };
 
         // [draw][channel], each the total and marginal outcome.
         let outcomes = |scope: &Scope| -> Result<Vec<Vec<(f64, f64)>>> {
@@ -610,7 +637,9 @@ impl<'a> Analyzer<'a> {
         let weights = self.weights(scope)?;
         let selected = self.selected(scope)?;
         let spend = self.spend(&selected);
-        let with_frequency = (0..spend.len()).filter_map(|m| Some((m, self.model.frequency(m)?)));
+        // Of the past, even for a plan.
+        let model = self.model.fitted.as_deref().unwrap_or(self.model);
+        let with_frequency = (0..spend.len()).filter_map(|m| Some((m, model.frequency(m)?)));
         let highest = with_frequency.clone().flat_map(|(_, f)| f).fold(0.0, |a: f64, f| a.max(*f));
         let grid = match grid {
             Some(grid) => grid.to_vec(),

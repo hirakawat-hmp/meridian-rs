@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use meridian::analysis::{Analyzer, Scope};
-use meridian::data::{InputData, OrganicChannel, Series};
+use meridian::data::{Columns, InputData, OrganicChannel, Series};
 use meridian::health::{Check, Status, review};
 use meridian::model::{Model, ModelSpec};
 use meridian::sample::{ChainDraws, SampleSettings, sample_posterior_while};
@@ -194,7 +194,8 @@ fn fit(store: &Store, id: &str, cancelled: &Arc<AtomicBool>) -> Result<()> {
     let read = |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?));
     let (dataset_id, spec, sampling): (String, String, String) = store.find("run", sql, id, read)?;
     let (spec, sampling) = (from_json::<Spec>(&spec)?, from_json::<SampleSettings>(&sampling)?);
-    let models = Models::new(&Dataset::load(store, &dataset_id)?.data()?, &spec)?;
+    let dataset = Dataset::load(store, &dataset_id)?;
+    let models = Models::new(&dataset.data()?, &spec)?;
 
     let done = Arc::new(AtomicUsize::new(0));
     // Ends with the process.
@@ -227,7 +228,7 @@ fn fit(store: &Store, id: &str, cancelled: &Arc<AtomicBool>) -> Result<()> {
     phase("sampling")?;
     let chains = sample_posterior_while(&models.main, &sampling, &go_on)?;
     phase("summarizing")?;
-    let fitted = Fitted { model: models.main, chains, mediator };
+    let fitted = Fitted { mapping: dataset.mapping, model: models.main, chains, mediator };
     let summary = fitted.summary()?;
     let file =
         ModelFile { chains: fitted.chains, mediator_chains: fitted.mediator.map(|(_, _, chains)| chains) };
@@ -260,6 +261,8 @@ struct ModelFile {
 }
 
 pub struct Fitted {
+    /// Of its dataset.
+    pub mapping: Columns,
     pub model: Model,
     pub chains: Vec<ChainDraws>,
     pub mediator: Option<(String, Model, Vec<ChainDraws>)>,
@@ -271,10 +274,11 @@ impl Fitted {
                    FROM models m JOIN runs r ON r.id = m.run_id WHERE m.id = ?1";
         let read = |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?));
         let (file, dataset_id, spec): (String, String, String) = store.find("model", sql, model_id, read)?;
-        let models = Models::new(&Dataset::load(store, &dataset_id)?.data()?, &from_json(&spec)?)?;
+        let dataset = Dataset::load(store, &dataset_id)?;
+        let models = Models::new(&dataset.data()?, &from_json(&spec)?)?;
         let file: ModelFile = serde_json::from_slice(&fs::read(store.home.join(file))?)?;
         let mediator = models.mediator.zip(file.mediator_chains).map(|((n, m), chains)| (n, m, chains));
-        Ok(Fitted { model: models.main, chains: file.chains, mediator })
+        Ok(Fitted { mapping: dataset.mapping, model: models.main, chains: file.chains, mediator })
     }
 
     /// Of the whole funnel, if there is one.

@@ -140,6 +140,34 @@ def changepoints():
   }
 
 
+def plan():
+  """A budget for 20 weeks after the data, with media and costs that differ from those of the past."""
+  mmm = fit(
+      density.load_frequency(organic=False), spec.ModelSpec(knots=10, changepoints={"Channel1": ["2023-01-02"]}), seed=9)
+  data = mmm.input_data
+  dates = pd.date_range(str(data.time.values[-1]), periods=21, freq="7D").strftime("%Y-%m-%d").tolist()[1:]
+  part = lambda x: x.values[:, 40:60]
+  new_data = tensors.DataTensors(
+      media=part(data.media) * [1.5, 0.5, 1.0],
+      reach=part(data.reach) * 2.0,
+      frequency=part(data.frequency) * 0.8,
+      media_spend=part(data.media_spend) * [1.2, 0.6, 1.1],
+      rf_spend=part(data.rf_spend) * 1.5,
+      revenue_per_kpi=part(data.revenue_per_kpi) * 1.1,
+      time=dates,
+  )
+  a = analyzer.Analyzer(meridian=mmm)
+  runs = {
+      "best_frequency": dict(start_date=dates[4]),
+      "planned_frequency": dict(use_optimal_frequency=False, selected_geos=["Geo3", "Geo17"], budget=1e5),
+  }
+  return {
+      "draws": [draws(mmm)],
+      "times": dates,
+      "optimize": {name: optimize(a, new_data=new_data, **options) for name, options in runs.items()},
+  }
+
+
 def optimal_frequency(a):
   result = a.optimal_freq()
   names = [f"optimized_{k}" for k in ["incremental_outcome", "effectiveness", "roi", "mroi_by_reach", "mroi_by_frequency", "cpik"]]
@@ -272,6 +300,7 @@ if __name__ == "__main__":
                     selected_times=times),
       },
       "changepoints": changepoints(),
+      "plan": plan(),
       "holdout": {"draws": [draws(holdout)], "health": health(holdout)},
       "prior_types": {
           "draws": [draws(prior_types)],
