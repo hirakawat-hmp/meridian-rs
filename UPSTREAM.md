@@ -31,6 +31,5 @@
 - ベースラインの合計を負にしない設定(`allows_negative_aggregate_baseline`)
 - 新しいデータでの予測と予算最適化(`new_data`)
 - 地域や日付に分かれていない広告費の入力
-- MCPのツールで地域を絞った結果と予算(ライブラリにはある)
 
 本家の保存形式の読み書き、MLflow連携、Looker Studio向けの出力には対応しません(Python環境向けのため)。

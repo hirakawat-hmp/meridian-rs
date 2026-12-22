@@ -485,9 +485,21 @@ fn reports_on_awkward_data() {
             let args = json!({ "model_id": model_id, "period": { "end": dates[40] } });
             let report = server.ok("create_report", args);
             assert!(!html(&report).contains("学習から外したデータでのずれ"));
+        } else {
+            let args = json!({ "model_id": model_id, "geos": ["g0", "g2"], "optimize": {} });
+            assert!(html(&server.ok("create_report", args)).contains("3地域のうち2地域（g0、g2）"));
+            let args = json!({ "model_id": model_id, "geos": ["g0"], "kind": "channels" });
+            let spend = &server.ok("get_results", args)["paid"][0]["spend"];
+            assert!(spend.as_f64() < channels["paid"][0]["spend"].as_f64(), "{spend}");
+            let budget = server.ok("optimize_budget", json!({ "model_id": model_id, "geos": ["g0"] }));
+            // The optimizer rounds spend.
+            let before = &budget["before"][0]["spend"];
+            assert!((before.as_f64().unwrap() / spend.as_f64().unwrap() - 1.0).abs() < 0.01, "{before}");
+            let args = json!({ "model_id": model_id, "geos": ["g9"], "kind": "channels" });
+            server.error("get_results", args);
         }
     }
     let reports = server.ok("list_items", json!({ "kind": "reports" }));
     let on_data = reports["items"].as_array().unwrap().iter().filter(|r| r["dataset_id"].is_string());
-    assert_eq!((on_data.count(), reports["items"].as_array().unwrap().len()), (2, 5));
+    assert_eq!((on_data.count(), reports["items"].as_array().unwrap().len()), (2, 6));
 }

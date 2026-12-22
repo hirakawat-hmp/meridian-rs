@@ -41,6 +41,8 @@ A skill for explaining a fitted model and writing its report.
 
 *   Use `period` for part of the dates. It must lie within those of the data,
     which `list_items` with kind `datasets` shows.
+*   Use `geos` for some of the geos, by their names in the data. With few of
+    them the intervals are wider, and `health` is still about the whole model.
 *   Give the 90% credible interval with each mean. If two intervals overlap much,
     do not rank the channels.
 *   ROI is about the past average, marginal ROI about the next unit of spend. For

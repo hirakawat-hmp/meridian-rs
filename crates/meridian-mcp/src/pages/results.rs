@@ -578,14 +578,19 @@ fn health(d: &Data, w: &Words, out: &mut Vec<Page>) {
         ];
         let table = Table::new(LEFT, 136.0, &columns, rows).size(15.0).red(failed);
         page.add(table.pages(52.0, 500.0).swap_remove(0));
+        let mut note = String::new();
+        if !w.chosen_geos.is_empty() {
+            note = format!("この確認は、全{}地域が対象。", w.geos);
+        }
         if let Some(other) = d.health.models.get(1).filter(|m| i == 0 && bad(m) == 0) {
             let n = other.health.checks.len();
-            page.note(format!(
+            note += &format!(
                 "{}のモデルの結果。{}のモデル（「フルファネル」で使用）も、{n}項目すべてが基準内。",
                 w.outcome(),
                 w.name(&other.model)
-            ));
+            );
         }
+        page.note(note);
         out.push(page);
     }
 }
@@ -1559,6 +1564,10 @@ fn settings(d: &Data, w: &Words, out: &mut Vec<Page>) {
         vec!["対象の期間".into(), w.period()],
         vec!["エンジン".into(), d.engine.clone()],
     ];
+    if !w.chosen_geos.is_empty() {
+        let names = fit(&w.chosen_geos.join("、"), 16.0, 380.0);
+        rows.insert(rows.len() - 1, vec!["対象の地域".into(), format!("{}（{names}）", w.place())]);
+    }
     let holdout = &model["holdout"];
     if !holdout.is_null() {
         let what = match (holdout["random"]["ratio"].as_f64(), holdout["periods"].as_array()) {

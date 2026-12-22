@@ -111,6 +111,8 @@ pub struct Words {
     pub columns: Columns,
     pub revenue: bool,
     pub geos: usize,
+    /// Those of the results, if not all.
+    pub chosen_geos: Vec<String>,
     /// Those of the report.
     pub dates: Vec<String>,
 }
@@ -229,7 +231,11 @@ impl Words {
         }
     }
     pub fn place(&self) -> String {
-        if self.columns.geo.is_none() { "全国".into() } else { format!("{}地域", self.geos) }
+        match self.chosen_geos.len() {
+            _ if self.columns.geo.is_none() => "全国".into(),
+            0 => format!("{}地域", self.geos),
+            n => format!("{}地域のうち{n}地域", self.geos),
+        }
     }
     pub fn period(&self) -> String {
         match (self.dates.first(), self.dates.last()) {
