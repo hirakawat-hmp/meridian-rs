@@ -445,7 +445,12 @@ fn reports_on_awkward_data() {
         }
         let args = json!({ "project": "Demo", "path": path, "name": label.repeat(20), "mapping": mapping });
         let dataset_id = server.ok("register_dataset", args)["dataset_id"].clone();
-        let model = json!({ "knots": { "count": 4 }, "treatment_baselines": { "event": { "value": 0.5 } } });
+        let holdout = match geos {
+            1 => json!({ "periods": [{ "start": dates[50] }] }),
+            _ => json!({ "random": { "ratio": 0.2, "balanced": true } }),
+        };
+        let baselines = json!({ "event": { "value": 0.5 } });
+        let model = json!({ "knots": { "count": 4 }, "treatment_baselines": baselines, "holdout": holdout });
         let spec = json!({ "model": model });
         let args = json!({ "dataset_id": dataset_id, "spec": spec, "currency": "円" });
         let eda = server.ok("create_eda_report", args.clone());
@@ -458,11 +463,23 @@ fn reports_on_awkward_data() {
         let model_id = server.wait(&run_id)["model_id"].clone();
         let channels = server.ok("get_results", json!({ "model_id": model_id, "kind": "channels" }));
         assert_eq!(channels["treatments"][1]["channel"], "event", "{channels}");
+        let series = server.ok("get_results", json!({ "model_id": model_id, "kind": "time_series" }));
+        let accuracy = &series["accuracy"];
+        assert!(accuracy["holdout"]["test"]["geo"]["wmape"].is_number(), "{accuracy}");
+        assert!(accuracy["national"]["mape"].is_number(), "{accuracy}");
         let args = json!({ "model_id": model_id, "optimize": {}, "currency": "円" });
         let report = server.ok("create_report", args);
         assert!(std::fs::read(report["pptx_path"].as_str().unwrap()).unwrap().starts_with(b"PK"));
+        let html = |report: &Value| std::fs::read_to_string(report["path"].as_str().unwrap()).unwrap();
+        assert!(html(&report).contains("学習から外したデータでのずれ"));
+        if geos == 1 {
+            // Without the held-out weeks.
+            let args = json!({ "model_id": model_id, "period": { "end": dates[40] } });
+            let report = server.ok("create_report", args);
+            assert!(!html(&report).contains("学習から外したデータでのずれ"));
+        }
     }
     let reports = server.ok("list_items", json!({ "kind": "reports" }));
     let on_data = reports["items"].as_array().unwrap().iter().filter(|r| r["dataset_id"].is_string());
-    assert_eq!((on_data.count(), reports["items"].as_array().unwrap().len()), (2, 4));
+    assert_eq!((on_data.count(), reports["items"].as_array().unwrap().len()), (2, 5));
 }

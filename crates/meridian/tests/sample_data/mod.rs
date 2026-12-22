@@ -1,6 +1,7 @@
 //! Meridian's simulated data; see `tests/data/README.md`.
 
 use meridian::data::{ChannelColumns, Columns, InputData, KpiType, OrganicColumns};
+use meridian::holdout::{HeldOutPeriod, Holdout};
 use meridian::model::{MediaEffects, ModelSpec, TreatmentBaseline};
 
 pub const CONTROLS: [&str; 2] = ["competitor_activity_score_control", "sentiment_score_control"];
@@ -45,6 +46,19 @@ pub fn set_treatment_options(spec: &mut ModelSpec) {
     spec.population_scaled_treatments = vec![CONTROLS[0].into()];
     let baselines = [TreatmentBaseline::Max, TreatmentBaseline::Value(0.3)];
     spec.treatment_baselines = CONTROLS.map(String::from).into_iter().zip(baselines).collect();
+}
+
+/// The reference's `HOLDOUT`.
+#[allow(dead_code)]
+pub fn holdout() -> Holdout {
+    Holdout::Periods(vec![
+        HeldOutPeriod {
+            geos: Some(vec!["Geo3".into(), "Geo17".into()]),
+            start: Some("2021-03-01".into()),
+            end: Some("2021-08-30".into()),
+        },
+        HeldOutPeriod { start: Some("2023-10-02".into()), ..Default::default() },
+    ])
 }
 
 /// The data of a stage of Meridian's full-funnel notebook.

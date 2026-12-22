@@ -1,12 +1,15 @@
 //! Checks log densities and gradients against Meridian 2.3.0. See `reference/density.py`.
 
+use meridian::holdout::{HeldOutPeriod, Holdout};
 use meridian::model::{MediaEffects, Model, ModelSpec};
 use meridian::prior::Prior;
 use meridian::transform::{Decay, Knots};
 use serde_json::Value;
 
 mod sample_data;
-use sample_data::{CONTROLS, load, load_frequency, load_funnel, load_treatments, set_treatment_options};
+use sample_data::{
+    CONTROLS, holdout, load, load_frequency, load_funnel, load_treatments, set_treatment_options,
+};
 
 fn case(name: &str) -> Model {
     let mut spec = ModelSpec { knots: Knots::Count(10), ..Default::default() };
@@ -59,6 +62,20 @@ fn case(name: &str) -> Model {
         "treatment_options" => {
             set_treatment_options(&mut spec);
             return Model::new(&load_treatments(true, 5, 2), &spec).unwrap();
+        }
+        "national_holdout" => {
+            (data.0, spec.knots) = (false, Knots::Default);
+            let period = |start: Option<&str>, end: Option<&str>| HeldOutPeriod {
+                start: start.map(String::from),
+                end: end.map(String::from),
+                ..Default::default()
+            };
+            let periods = vec![period(None, Some("2021-03-01")), period(Some("2023-10-02"), None)];
+            spec.holdout = Some(Holdout::Periods(periods));
+        }
+        "holdout" => {
+            spec.unique_sigma_for_each_geo = true;
+            spec.holdout = Some(holdout());
         }
         _ => panic!("unknown case {name}"),
     }

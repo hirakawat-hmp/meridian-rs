@@ -42,7 +42,8 @@ pub enum Check {
     Baseline,
     /// Two-sided p-value of the total outcome under the posterior predictive distribution.
     PosteriorPredictive,
-    /// R² of the expected outcome by date.
+    /// R² of the expected outcome by date. With a holdout, the lowest of that on all data, on
+    /// the data of the fit and on the data held out.
     GoodnessOfFit,
     /// Share of the channels whose ROI the data says nothing about: the posterior is where
     /// the prior is.
@@ -107,7 +108,10 @@ pub fn review(analyzer: &Analyzer) -> Result<Health> {
         _ => Status::Pass,
     };
     let p_value = posterior_predictive_p_value(analyzer)?;
-    let r_squared = analyzer.predictive_accuracy(&scope)?.national.r_squared;
+    let accuracy = analyzer.predictive_accuracy(&scope)?;
+    let r_squared = accuracy.all.national.r_squared;
+    let parts = accuracy.holdout.iter().flat_map(|h| [h.train, h.test]);
+    let lowest_r_squared = parts.map(|fit| fit.national.r_squared).fold(r_squared, f64::min);
 
     let mut checks = vec![
         overall(Check::Convergence, converged, max_rhat),
@@ -117,7 +121,11 @@ pub fn review(analyzer: &Analyzer) -> Result<Health> {
             if p_value >= MIN_P_VALUE { Status::Pass } else { Status::Fail },
             p_value,
         ),
-        overall(Check::GoodnessOfFit, if r_squared > 0.0 { Status::Pass } else { Status::Review }, r_squared),
+        overall(
+            Check::GoodnessOfFit,
+            if lowest_r_squared > 0.0 { Status::Pass } else { Status::Review },
+            lowest_r_squared,
+        ),
     ];
 
     let roi_range = model.range("roi_m").expect("a known parameter");

@@ -146,7 +146,9 @@ def health(mmm, roi_prior=None):
       (float(getattr(c, k)) for k in ["posterior_roi_mean", "roi_mean", "max_abs_correlation"] if hasattr(c, k)), None)
   rhat = {k: np.asarray(v, dtype=np.float64) for k, v in r._analyzer.get_rhat().items()}
   fit = r._analyzer.expected_vs_actual_data(aggregate_geos=True)
-  accuracy = r._analyzer.predictive_accuracy().value
+  accuracy = r._analyzer.predictive_accuracy().value.sel(metric=["R_Squared", "MAPE", "wMAPE"])
+  if "evaluation_set" in accuracy.dims:
+    accuracy = accuracy.sel(evaluation_set=["All Data", "Train", "Test"])
   p = r._results[checks.BayesianPPPCheck].bayesian_ppp
   converged = r._results[checks.ConvergenceCheck].case
   return {
@@ -160,7 +162,7 @@ def health(mmm, roi_prior=None):
               "value": [c.relative_width_ratio * c.spend_share if k is checks.HighVarianceCheck else value(c) for c in v.channel_results],
           }
           for k, v in r._results.items() if hasattr(v, "channel_results")},
-      "accuracy": accuracy.sel(metric=["R_Squared", "MAPE", "wMAPE"]).transpose("geo_granularity", "metric").values.tolist(),
+      "accuracy": accuracy.transpose(..., "geo_granularity", "metric").values.tolist(),
       "expected": fit.expected.sel(metric=["mean", "ci_lo", "ci_hi"]).values.tolist(),
       "actual": fit.actual.values.tolist(),
   }
@@ -216,6 +218,7 @@ if __name__ == "__main__":
   times = [str(t) for t in single.input_data.time.values][20:60]
   frequency = fit(density.load_frequency(organic=False), spec.ModelSpec(knots=10), seed=4)
   frequency_analyzer = analyzer.Analyzer(meridian=frequency)
+  holdout = fit(density.load_data(geo=True), spec.ModelSpec(knots=10, holdout=density.HOLDOUT), seed=6)
   out = {
       "frequency": {
           "draws": [draws(frequency)],
@@ -243,5 +246,6 @@ if __name__ == "__main__":
           **analyze(analyzer.Analyzer(meridian=treatments), (3.0, 1.5), selected_geos=["Geo3", "Geo17"],
                     selected_times=times),
       },
+      "holdout": {"draws": [draws(holdout)], "health": health(holdout)},
   }
   (density.DATA / "analysis.json").write_text(json.dumps(out).replace("NaN", "null"))

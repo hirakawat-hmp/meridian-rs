@@ -23,6 +23,12 @@ TREATMENT_OPTIONS = dict(
     non_media_baseline_values={CONTROLS[0]: "max", CONTROLS[1]: 0.3},
 )
 
+# Some dates of two geos, and the last dates of all.
+HOLDOUT = spec.HoldoutSpec([
+    spec.GeoHoldoutSpec(["Geo3", "Geo17"], [spec.DateRange("2021-03-01", "2021-08-30")]),
+    spec.GeoHoldoutSpec([f"Geo{i}" for i in range(20)], [spec.DateRange("2023-10-02", None)]),
+])
+
 
 def load_data(geo, revenue=True, media_only_dates=0, n_treatments=0):
   """The last `n_treatments` controls are taken for non-media treatments."""
@@ -230,5 +236,12 @@ if __name__ == "__main__":
       "treatment_options": evaluate(
           load_data(geo=True, media_only_dates=5, n_treatments=2), spec.ModelSpec(knots=10, **TREATMENT_OPTIONS),
           n_points=2),
+      "national_holdout": evaluate(
+          load_data(geo=False),
+          spec.ModelSpec(
+              holdout=spec.HoldoutSpec([spec.DateRange(None, "2021-03-01"), spec.DateRange("2023-10-02", None)])),
+          n_points=2),
+      "holdout": evaluate(
+          load_data(geo=True), spec.ModelSpec(knots=10, unique_sigma_for_each_geo=True, holdout=HOLDOUT), n_points=2),
   }
   (DATA / "density.json").write_text(json.dumps(cases).replace("NaN", "null"))
