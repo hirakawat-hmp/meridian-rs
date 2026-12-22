@@ -270,17 +270,9 @@ pub fn is_doubtful(data: &Value) -> bool {
 }
 
 /// Knots of the time effect, and whether there is one for each date.
-fn sections(d: &Data, w: &Words) -> (usize, bool) {
-    let n_dates = d.dataset["summary"]["n_dates"].as_u64().unwrap_or_default() as usize;
-    let n = match &d.spec["model"]["knots"] {
-        Value::Object(o) => match o.values().next() {
-            Some(Value::Array(at)) => at.len(),
-            count => count.and_then(Value::as_u64).unwrap_or_default() as usize,
-        },
-        _ if w.geos == 1 => 1,
-        _ => n_dates,
-    };
-    (n, n > 1 && n == n_dates)
+fn sections(d: &Data) -> (usize, bool) {
+    let n = d.eda.models[0].n_knots;
+    (n, n > 1 && Some(n as u64) == d.dataset["summary"]["n_dates"].as_u64())
 }
 
 /// The channels among `raw` whose spend varies the reach alone, which has no saturation.
@@ -741,7 +733,7 @@ fn accuracy(d: &Data, w: &Words) -> Page {
     let loose = if holdout.is_some() {
         let each = if w.geos > 1 { format!("地域と{every}") } else { every.to_string() };
         format!("ずれは、{each}ごとの差の合計を、実績の合計で割った値。")
-    } else if sections(d, w).1 {
+    } else if sections(d).1 {
         format!(
             "時間の区切りが{every}ごとにあるので、全国の合計は合いやすい。ずれの小ささは、予測の正しさを示さない。"
         )
@@ -1531,8 +1523,9 @@ fn optimization(b: &Budget, asked: &Asked, changes: bool, w: &Words, out: &mut V
 fn settings(d: &Data, w: &Words, out: &mut Vec<Page>) {
     let model = &d.spec["model"];
     let sampling = |key: &str| d.sampling[key].as_f64().map_or("–".into(), commas);
-    let (n_sections, by_date) = sections(d, w);
+    let (n_sections, by_date) = sections(d);
     let how = match &model["knots"] {
+        Value::String(s) if s == "automatic" => "（KPIの動きから自動で選択）".into(),
         Value::Object(o) if !o.contains_key("count") => "（時期を指定）".into(),
         _ if by_date => format!("（{}ごと）", w.every()),
         _ if n_sections == 1 => "（時期による変化なし）".into(),

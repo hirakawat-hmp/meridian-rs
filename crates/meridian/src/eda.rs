@@ -119,6 +119,8 @@ pub struct Eda {
     pub geo_statistics: Vec<GeoStatistics>,
     pub n_data_points: usize,
     pub n_parameters: usize,
+    /// Their dates.
+    pub knots: Vec<String>,
 }
 
 /// Runs all checks that need no model. For the national view of geo data, pass
@@ -217,6 +219,7 @@ pub fn explore(data: &InputData, spec: &ModelSpec) -> Result<Eda> {
     let geo_statistics =
         if national { vec![] } else { inputs.iter().enumerate().map(geo_statistics).collect() };
 
+    let knots = spec.knots.choose(data)?.times(n_times, national)?;
     let mut eda = Eda {
         findings: vec![],
         correlation,
@@ -226,7 +229,8 @@ pub fn explore(data: &InputData, spec: &ModelSpec) -> Result<Eda> {
         cost_per_unit,
         geo_statistics,
         n_data_points: n_geos * n_times,
-        n_parameters: n_geos - 1 + spec.knots.weights(n_times, national)?.0 + names.len(),
+        n_parameters: n_geos - 1 + knots.len() + names.len(),
+        knots: knots.into_iter().map(|t| data.times[t].clone()).collect(),
         variables: names,
     };
     // The lowest value is the baseline by default, so an unusually low one distorts the effect.

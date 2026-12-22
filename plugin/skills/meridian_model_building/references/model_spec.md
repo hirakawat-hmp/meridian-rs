@@ -23,7 +23,7 @@ default, so give only what differs.
 
 | Field | Default | When to change it |
 | :--- | :--- | :--- |
-| `knots` | `"default"`: 1 if national, one per date if geo | How freely the baseline moves over time. Too many overfit and slow down convergence, too few leave seasonality to media. `{"count": n}` or `{"at": [indices]}`. |
+| `knots` | `"default"`: 1 if national, one per date if geo | How freely the baseline moves over time. Too many overfit and slow down convergence, too few leave seasonality to media. `{"count": n}`, `{"at": [indices]}`, or `"automatic"` to put them where the KPI bends. That looks at the KPI alone, so a rise that media caused may get a knot too, and a noisy KPI gets many. `run_eda` lists the dates it chose: if there are more than about two a month, propose a count. |
 | `max_lag` | 8 | How many periods an ad keeps working. |
 | `adstock_decay` | `["geometric"]` | `binomial` if the effect lasts long. One for all, or one per channel: paid, then organic. |
 | `hill_before_adstock` | false | Rarely. |

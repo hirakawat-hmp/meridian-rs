@@ -92,6 +92,7 @@ pub struct Explored {
     pub findings: Vec<Finding>,
     pub n_data_points: usize,
     pub n_parameters: usize,
+    pub n_knots: usize,
     pub priors: Option<Priors>,
     pub variables: Vec<String>,
     pub correlation: Vec<Vec<Option<f64>>>,

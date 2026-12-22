@@ -3,7 +3,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::Result;
+use crate::data::InputData;
+use crate::{Result, knots};
 
 /// Time effects interpolate linearly between knots.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -15,6 +16,8 @@ pub enum Knots {
     Count(usize),
     /// At these time indices.
     At(Vec<usize>),
+    /// As many as the KPI calls for, where it bends.
+    Automatic,
 }
 
 /// The two knots around a time period and the weight of the left one.
@@ -26,9 +29,18 @@ pub struct KnotWeight {
 }
 
 impl Knots {
+    /// These knots, with automatic ones chosen.
+    pub fn choose(&self, data: &InputData) -> Result<Knots> {
+        Ok(match self {
+            Knots::Automatic => Knots::At(knots::select(data)?),
+            other => other.clone(),
+        })
+    }
+
     /// Time indices of the knots, in order.
     pub(crate) fn times(&self, n_times: usize, is_national: bool) -> Result<Vec<usize>> {
         Ok(match self {
+            Knots::Automatic => return Err("automatic knots must be chosen first".into()),
             Knots::Default if is_national => vec![0],
             Knots::Default => (0..n_times).collect(),
             Knots::Count(n) => {
