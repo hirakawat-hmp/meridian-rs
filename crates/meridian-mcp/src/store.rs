@@ -116,7 +116,7 @@ impl Store {
         );
         let read = |r: &Row| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?));
         let Some((id, is_new)) = self.db.query_row(&sql, [], read).optional()? else { return Ok(None) };
-        if is_new || self.lock(&id)?.is_none() {
+        if is_new || self.lock(&format!("runs/{id}.lock"))?.is_none() {
             return Ok(Some(id));
         }
         self.db.execute(
@@ -129,9 +129,9 @@ impl Store {
         Ok(None)
     }
 
-    /// Held by the process of a run for as long as it lives. `None` if it is.
-    pub fn lock(&self, run_id: &str) -> Result<Option<File>> {
-        let file = File::create(self.home.join(format!("runs/{run_id}.lock")))?;
+    /// Held by a process, such as that of a run, for as long as it lives. `None` if it is.
+    pub fn lock(&self, file: &str) -> Result<Option<File>> {
+        let file = File::create(self.home.join(file))?;
         match file.try_lock() {
             Ok(()) => Ok(Some(file)),
             Err(fs::TryLockError::WouldBlock) => Ok(None),

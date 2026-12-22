@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Meridian</title>
+<style>
+  :root { color-scheme: light dark; --line: light-dark(#ddd, #444); --soft: light-dark(#666, #aaa); }
+  body { font: 15px/1.6 system-ui, sans-serif; max-width: 60rem; margin: 2rem auto; padding: 0 1rem; }
+  h1 { font-size: 1.5rem; } h2 { font-size: 1.1rem; margin-top: 2rem; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { text-align: left; padding: .4rem .6rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+  .soft { color: var(--soft); } .scroll { overflow-x: auto; }
+  #drop { border: 2px dashed var(--line); border-radius: 8px; padding: 1rem; margin-top: 2rem; }
+  #drop.over { border-color: currentColor; }
+</style>
+<nav><a href="/">プロジェクトの一覧</a></nav>
+<main></main>
+<section id="drop">
+  <label>CSVをここにドラッグするか、選んでください。<br><input type="file" accept=".csv" multiple></label>
+  <div id="dropped" role="status"></div>
+</section>
+<p id="problem" role="alert"></p>
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+// Names come from the user's files, so they only ever become text.
+function el(tag, props = {}, ...children) {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...children);
+  return e;
+}
+const when = t => new Date(t).toLocaleString("ja-JP", { dateStyle: "medium", timeStyle: "short" });
+function table(heads, rows, none) {
+  if (!rows.length) return el("p", { className: "soft" }, none);
+  return el("div", { className: "scroll" }, el("table", {},
+    el("thead", {}, el("tr", {}, ...heads.map(h => el("th", { scope: "col" }, h)))),
+    el("tbody", {}, ...rows.map(r => el("tr", {}, ...r.map(c => el("td", {}, c ?? "")))))));
+}
+async function api(path, options) {
+  const r = await fetch("/api/" + path, options);
+  const body = await r.json();
+  if (!r.ok) throw new Error(body.message);
+  return body;
+}
+const STATUS = { starting: "開始中", running: "学習中", succeeded: "完了", failed: "失敗", cancelled: "中止", interrupted: "中断" };
+
+function runState(run) {
+  if (run.status === "failed") return `失敗: ${run.error ?? ""}`;
+  if (run.status !== "running" && run.status !== "starting") return STATUS[run.status];
+  const cancel = el("button", { type: "button" }, "中止");
+  cancel.onclick = async () => {
+    if (!confirm(`「${run.name}」の学習を中止しますか?途中の結果は残りません。`)) return;
+    cancel.disabled = true;
+    await attempt(() => api(`runs/${run.id}/cancel`, { method: "POST" }));
+  };
+  const share = run.total ? run.done / run.total : 0;
+  return el("span", {}, `${STATUS[run.status]} ${Math.floor(share * 100)}% `,
+    el("progress", { value: share, ariaLabel: "学習の進み具合" }), " ", cancel);
+}
+function modelState({ summary }) {
+  const parts = [`R-hatの最大値 ${summary.max_rhat?.toFixed(2) ?? "–"}`, `発散 ${summary.n_divergent}回`];
+  const failed = summary.warnings.filter(w => w.status === "fail").length;
+  parts.push(failed ? `不合格の確認項目 ${failed}件` : summary.warnings.length ? `要確認 ${summary.warnings.length}件` : "確認項目はすべて合格");
+  return parts.join("、");
+}
+
+async function showProjects() {
+  const projects = await api("projects");
+  $("main").replaceChildren(el("h1", {}, "プロジェクト"), table(["名前", "作成"],
+    projects.map(p => [el("a", { href: `/projects/${p.id}` }, p.name), when(p.created_at)]),
+    "まだありません。ClaudeにCSVの登録を頼むと、ここに出ます。"));
+}
+async function showProject(id) {
+  const d = await api(`projects/${id}`);
+  document.title = `${d.project.name} – Meridian`;
+  $("main").replaceChildren(el("h1", {}, d.project.name),
+    el("h2", {}, "データ"), table(["名前", "期間", "地域", "チャネル", "登録"], d.datasets.map(x => [x.name,
+      `${x.summary.first_date}〜${x.summary.last_date}`, String(x.summary.n_geos), x.summary.channels.join("、"), when(x.created_at)]),
+      "まだありません。"),
+    el("h2", {}, "学習"), table(["名前", "状態", "開始"], d.runs.map(r => [r.name, runState(r), when(r.created_at)]),
+      "まだありません。Claudeに学習を頼んでください。"),
+    el("h2", {}, "モデル"), table(["名前", "確認", "作成"], d.models.map(m => [m.name, modelState(m), when(m.created_at)]), "まだありません。"),
+    el("h2", {}, "レポート"), table(["モデル", "作成"], d.reports.map(r => [
+      el("a", { href: `/projects/${id}/reports/${encodeURIComponent(r.path.split(/[\\/]/).pop())}`, target: "_blank", rel: "noopener" }, r.name),
+      when(r.created_at)]), "まだありません。Claudeにレポートの作成を頼んでください。"));
+}
+
+const project = location.pathname.match(/^\/projects\/([^/]+)$/)?.[1];
+async function attempt(work) {
+  try { await work(); $("#problem").textContent = ""; }
+  catch (e) { $("#problem").textContent = e instanceof TypeError ? "管理画面のプログラムにつながりません。Claudeに「管理画面を開いて」と頼んでください。" : e.message; }
+}
+let last;
+async function refresh() {
+  // The page is left alone while nothing has changed, so that focus and selection stay.
+  const news = async () => {
+    const now = await (await fetch("/api/projects" + (project ? `/${project}` : ""))).text();
+    if (now === last) return;
+    await (project ? showProject(project) : showProjects());
+    last = now;
+  };
+  await attempt(news);
+  setTimeout(refresh, 2000);
+}
+refresh();
+
+async function send(files) {
+  for (const file of files) await attempt(async () => {
+    const { name } = await api(`inbox/${encodeURIComponent(file.name)}`, { method: "POST", body: file });
+    $("#dropped").append(el("p", {}, `「${name}」を置きました。Claudeに「${name} を登録して」と頼んでください。`));
+  });
+}
+$("input").onchange = async e => { await send([...e.target.files]); e.target.value = ""; };
+const drop = $("#drop");
+// A file dropped beside the box must not replace the page.
+addEventListener("dragover", e => { e.preventDefault(); drop.classList.toggle("over", drop.contains(e.target)); });
+addEventListener("drop", e => { e.preventDefault(); drop.classList.remove("over"); if (drop.contains(e.target)) send([...e.dataTransfer.files]); });
+</script>
+</html>

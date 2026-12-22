@@ -1,6 +1,7 @@
 //! Talks to the program as Claude does: JSON-RPC messages, one per line.
 
-use std::io::{BufRead, BufReader, Lines, Write};
+use std::io::{BufRead, BufReader, Lines, Read, Write};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -20,6 +21,8 @@ impl Server {
             .env("MERIDIAN_HOME", home)
             .env("MERIDIAN_DATA_DIR", data_dir())
             .env_remove("CLAUDE_PROJECT_DIR")
+            // Takes the URL and does nothing.
+            .env("BROWSER", "true")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -95,6 +98,46 @@ impl Drop for Server {
     }
 }
 
+/// The dashboard process, which would outlive the test.
+struct Dashboard {
+    host: String,
+}
+
+impl Dashboard {
+    /// Status, headers and body.
+    fn send(&self, line: &str, host: &str, origin: &str, body: &str) -> (u16, String, String) {
+        let mut stream = TcpStream::connect(&self.host).unwrap();
+        let length = body.len();
+        write!(
+            stream,
+            "{line} HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\nContent-Length: {length}\r\n\
+             Connection: close\r\n\r\n{body}"
+        )
+        .unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+        (head[9..12].parse().unwrap(), head.to_string(), body.to_string())
+    }
+
+    fn own(&self, line: &str, body: &str) -> (u16, String, String) {
+        self.send(line, &self.host, &format!("http://{}", self.host), body)
+    }
+}
+
+impl Drop for Dashboard {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            assert_eq!(self.own("POST /api/stop", "").0, 204);
+        }
+    }
+}
+
+fn open_dashboard(server: &mut Server, args: Value) -> Dashboard {
+    let url = server.ok("open_dashboard", args)["url"].as_str().unwrap().to_string();
+    Dashboard { host: url.split('/').nth(2).unwrap().to_string() }
+}
+
 fn data_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../meridian/tests/data")
 }
@@ -134,7 +177,7 @@ fn a_funnel_from_file_to_budget() {
     let home = new_home("funnel");
     let mut server = Server::start(&home);
     let tools = server.request("tools/list", json!({}));
-    assert_eq!(tools["tools"].as_array().unwrap().len(), 11);
+    assert_eq!(tools["tools"].as_array().unwrap().len(), 12);
 
     let files = server.ok("find_csv", json!({}));
     let funnel = |f: &&Value| f["path"].as_str().unwrap().ends_with("geo_full_funnel_data.csv");
@@ -209,6 +252,21 @@ fn a_funnel_from_file_to_budget() {
     let reports = server.ok("list_items", json!({ "kind": "reports" }));
     assert_eq!(reports["items"].as_array().unwrap().len(), 2);
 
+    let project = server.ok("list_items", json!({ "kind": "projects" }))["items"][0]["id"].clone();
+    let dashboard = open_dashboard(&mut server, json!({ "project_id": project }));
+    let project = project.as_str().unwrap();
+    let (status, _, body) = dashboard.own(&format!("GET /api/projects/{project}"), "");
+    let shown: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!((status, &shown["models"][0]["id"]), (200, model_id));
+    assert_eq!(shown["reports"], reports["items"]);
+    let file = Path::new(&path).file_name().unwrap().to_str().unwrap();
+    let (status, head, body) = dashboard.own(&format!("GET /projects/{project}/reports/{file}"), "");
+    assert_eq!((status, body), (200, html));
+    assert!(head.contains("sandbox allow-scripts;"), "{head}");
+    for file in ["..%2Fmeridian.db", "template.html"] {
+        assert_eq!(dashboard.own(&format!("GET /projects/{project}/reports/{file}"), "").0, 404);
+    }
+
     let models = server.ok("list_items", json!({ "kind": "models" }));
     assert_eq!(&models["items"][0]["id"], model_id);
     let db = rusqlite::Connection::open(home.join("meridian.db")).unwrap();
@@ -223,13 +281,24 @@ fn a_run_can_be_cancelled_or_die() {
     let mut server = Server::start(&home);
     let dataset_id = register(&mut server);
     let args = json!({ "dataset_id": dataset_id, "name": "Long", "sampling": sampling(1_000_000) });
-    let run_id = server.ok("fit_model", args)["run_id"].clone();
+    let run_id = server.ok("fit_model", args.clone())["run_id"].clone();
     server.ok("cancel_run", json!({ "run_id": run_id }));
+    assert_eq!(server.wait(&run_id)["status"], "cancelled");
+
+    let run_id = server.ok("fit_model", args)["run_id"].clone();
+    let dashboard = open_dashboard(&mut server, json!({}));
+    let line = format!("POST /api/runs/{}/cancel", run_id.as_str().unwrap());
+    // As other sites would.
+    let own = format!("http://{}", dashboard.host);
+    assert_eq!(dashboard.send(&line, &dashboard.host, "http://example.com", "").0, 403);
+    assert_eq!(dashboard.send(&line, "example.com", "http://example.com", "").0, 403);
+    assert_eq!(dashboard.send("GET /api/projects", "example.com", &own, "").0, 403);
+    assert_eq!(dashboard.own(&line, "").0, 200);
     assert_eq!(server.wait(&run_id)["status"], "cancelled");
 
     // As if the computer had been switched off.
     let db = rusqlite::Connection::open(home.join("meridian.db")).unwrap();
-    db.execute("UPDATE runs SET status = 'running'", []).unwrap();
+    db.execute("UPDATE runs SET status = 'running' WHERE id = ?1", [run_id.as_str()]).unwrap();
     assert_eq!(server.ok("get_run", json!({ "run_id": run_id }))["status"], "interrupted");
 }
 
@@ -257,4 +326,39 @@ fn bad_input_is_explained() {
     let expected = json!([[3, "date"], [3, "sales"], [3, "tv"], [4, "date"], [4, "tv_cost"]]);
     assert_eq!(json!(found), expected, "{result}");
     assert_eq!(server.ok("list_items", json!({ "kind": "projects" }))["items"], json!([]));
+}
+
+#[test]
+fn the_dashboard_stays_and_takes_files() {
+    let home = new_home("dashboard");
+    let mut server = Server::start(&home);
+    let dashboard = open_dashboard(&mut server, json!({}));
+    drop(server);
+    let mut server = Server::start(&home);
+    assert_eq!(
+        server.ok("open_dashboard", json!({}))["url"].as_str().unwrap(),
+        format!("http://{}/", dashboard.host)
+    );
+    assert_eq!(server.error("open_dashboard", json!({ "project_id": "none" }))["error"], "not_found");
+
+    for (name, content) in [("sales.csv", "a\n1\n"), ("sales-2.csv", "a\n2\n")] {
+        let (status, _, body) = dashboard.own("POST /api/inbox/sales.csv", content);
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!((status, &body["name"]), (200, &json!(name)));
+        assert_eq!(std::fs::read_to_string(home.join("inbox").join(name)).unwrap(), content);
+    }
+    for name in ["..%2Fx.csv", "x.html", ".csv"] {
+        assert_eq!(dashboard.own(&format!("POST /api/inbox/{name}"), "").0, 400);
+    }
+
+    // One of another version makes way.
+    let text = std::fs::read_to_string(home.join("ui.json")).unwrap();
+    let mut old: Value = serde_json::from_str(&text).unwrap();
+    old["version"] = json!("0.0.0");
+    std::fs::write(home.join("ui.json"), old.to_string()).unwrap();
+    std::mem::forget(dashboard);
+    let new = open_dashboard(&mut server, json!({}));
+    let text = std::fs::read_to_string(home.join("ui.json")).unwrap();
+    assert_ne!(serde_json::from_str::<Value>(&text).unwrap()["id"], old["id"]);
+    assert_eq!(new.own("GET /", "").0, 200);
 }

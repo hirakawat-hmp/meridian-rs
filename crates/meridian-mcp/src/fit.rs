@@ -1,7 +1,6 @@
 //! Fitting in a process of its own, which outlives the MCP server.
 
 use std::fs::{self, File};
-use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
@@ -18,6 +17,7 @@ use serde_json::{Value, json};
 
 use crate::dataset::Dataset;
 use crate::error::{Error, Result};
+use crate::process;
 use crate::store::{NOW, Store, from_json, new_id};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -131,7 +131,7 @@ pub fn start(
         // Another process may have started one in between.
         return Err(store.active_run()?.map_or(e.into(), busy));
     }
-    if let Err(e) = spawn(store, &id) {
+    if let Err(e) = process::spawn(store, &["worker", &id], &format!("runs/{id}.log")) {
         finish(store, &id, "failed", Some("the process could not be started"))?;
         return Err(e);
     }
@@ -146,30 +146,9 @@ pub fn start(
     }
 }
 
-fn spawn(store: &Store, id: &str) -> Result<()> {
-    let log = File::create(store.home.join(format!("runs/{id}.log")))?;
-    let command = || -> Result<Command> {
-        let mut command = Command::new(std::env::current_exe()?);
-        command.args(["worker", id]).env("MERIDIAN_HOME", &store.home);
-        command.stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log.try_clone()?);
-        Ok(command)
-    };
-    #[cfg(unix)]
-    let mut child = std::os::unix::process::CommandExt::process_group(&mut command()?, 0).spawn()?;
-    #[cfg(windows)]
-    let mut child = {
-        use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW and CREATE_NEW_PROCESS_GROUP
-        const DETACHED: u32 = 0x0800_0000 | 0x0000_0200;
-        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-        // Claude stops a server along with its job. Some jobs do not let a process leave.
-        command()?
-            .creation_flags(DETACHED | CREATE_BREAKAWAY_FROM_JOB)
-            .spawn()
-            .or_else(|_| command().and_then(|mut c| Ok(c.creation_flags(DETACHED).spawn()?)))?
-    };
-    // Takes note of its end, so that it does not stay as a zombie.
-    std::thread::spawn(move || child.wait());
+/// Asks a run to stop. Its process sees that within a second.
+pub fn cancel(store: &Store, id: &str) -> Result<()> {
+    store.db.execute("UPDATE runs SET cancel_requested = 1 WHERE id = ?1", [id])?;
     Ok(())
 }
 
@@ -187,7 +166,9 @@ fn finish(store: &Store, id: &str, status: &str, error: Option<&str>) -> Result<
 /// What the process of a run does.
 pub fn work(id: &str) -> Result<()> {
     let store = Store::open()?;
-    let lock = store.lock(id)?.ok_or_else(|| Error::new("busy", "the run has a process already"))?;
+    let lock = store
+        .lock(&format!("runs/{id}.lock"))?
+        .ok_or_else(|| Error::new("busy", "the run has a process already"))?;
     let sql = "UPDATE runs SET status = 'running' WHERE id = ?1 AND status = 'starting'";
     if store.db.execute(sql, [id])? == 0 {
         return Err(Error::invalid(format!("there is no run `{id}` to start")));

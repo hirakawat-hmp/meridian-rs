@@ -22,6 +22,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::dashboard;
 use crate::dataset::{self, Dataset};
 use crate::error::{Error, Result};
 use crate::fit::{self, Fitted, Spec, mediator_data};
@@ -176,6 +177,13 @@ pub struct CreateReport {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct OpenDashboard {
+    /// The project to show. All of them if left out.
+    project_id: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct ListItems {
     kind: Kind,
     project_id: Option<String>,
@@ -245,7 +253,7 @@ impl Server {
     #[tool(description = "Stops a run that has not finished. Nothing of it is kept")]
     fn cancel_run(&self, Parameters(args): Parameters<RunId>) -> CallToolResult {
         answer(|store| {
-            store.db.execute("UPDATE runs SET cancel_requested = 1 WHERE id = ?1", [&args.run_id])?;
+            fit::cancel(store, &args.run_id)?;
             run_status(store, &args.run_id)
         })
     }
@@ -279,6 +287,13 @@ impl Server {
     }
 
     #[tool(
+        description = "Opens the dashboard in the user's browser: projects, progress of runs, reports, and a place to drop CSV files. It runs on this computer alone and stays when Claude closes"
+    )]
+    fn open_dashboard(&self, Parameters(args): Parameters<OpenDashboard>) -> CallToolResult {
+        answer(|store| dashboard::open(store, args.project_id.as_deref()))
+    }
+
+    #[tool(
         description = "Lists projects, datasets, runs, models or reports, newest first",
         annotations(read_only_hint = true)
     )]
@@ -308,7 +323,7 @@ pub fn eda(data: InputData, spec: Spec) -> Result<Value> {
     Ok(json!({ "models": stages }))
 }
 
-fn run_status(store: &Store, id: &str) -> Result<Value> {
+pub fn run_status(store: &Store, id: &str) -> Result<Value> {
     store.active_run()?;
     let sql = "SELECT r.status, r.phase, r.done, r.total, r.error, m.id, m.summary_json
                FROM runs r LEFT JOIN models m ON m.run_id = r.id WHERE r.id = ?1";
