@@ -4,6 +4,7 @@ Run from this directory:
   MERIDIAN_BACKEND=jax uv run --python 3.12 --with google-meridian==2.3.0 density.py
 """
 
+import dataclasses
 import json
 import pathlib
 
@@ -36,6 +37,27 @@ CALIBRATION = spec.CalibrationSpec([
     spec.ChannelCalibrationSpec(
         ["Channel2"], [spec.DateRange("2021-08-30", "2021-11-29"), spec.DateRange("2023-10-02", None)]),
 ])
+
+
+# The parameter that each prior type is about, by the one whose place it takes in the Rust model.
+EFFECTS = {
+    "roi_m": {"roi": "roi_m", "mroi": "mroi_m", "contribution": "contribution_m", "coefficient": "beta_m"},
+    "roi_rf": {"roi": "roi_rf", "mroi": "mroi_rf", "contribution": "contribution_rf", "coefficient": "beta_rf"},
+    "contribution_om": {"contribution": "contribution_om", "coefficient": "beta_om"},
+    "contribution_orf": {"contribution": "contribution_orf", "coefficient": "beta_orf"},
+    "contribution_n": {"contribution": "contribution_n", "coefficient": "gamma_n"},
+}
+
+
+def effect_names(model_spec):
+  types = {
+      "roi_m": model_spec.effective_media_prior_type,
+      "roi_rf": model_spec.effective_rf_prior_type,
+      "contribution_om": model_spec.organic_media_prior_type,
+      "contribution_orf": model_spec.organic_rf_prior_type,
+      "contribution_n": model_spec.non_media_treatments_prior_type,
+  }
+  return {place: EFFECTS[place][t] for place, t in types.items()}
 
 
 def load_data(geo, revenue=True, media_only_dates=0, n_treatments=0):
@@ -114,6 +136,13 @@ def load_frequency(organic):
   ).load()
 
 
+def load_total_spend():
+  """`load_frequency(False)`, but with the spend known only in total."""
+  data = load_frequency(organic=False)
+  total = lambda spend: spend.sum(["geo", "time"])
+  return dataclasses.replace(data, media_spend=total(data.media_spend), rf_spend=total(data.rf_spend))
+
+
 def merge_frequency(values, fill):
   """Puts channels with a frequency after the others, in one array as in the Rust model."""
   out = dict(values)
@@ -123,6 +152,16 @@ def merge_frequency(values, fill):
       other = name.replace(rf, plain)
       x = out.pop(name)
       out[other] = np.concatenate([out.get(other, fill.get(other)), x], axis=-1)
+  return out
+
+
+def merge_changepoints(ctx, values):
+  """`varphi_m` of the Rust model: the intervals of one channel after another, without padding."""
+  infos = {"varphi_m": ctx._media_changepoint_info, "varphi_rf": ctx._rf_changepoint_info}
+  infos = {k: info for k, info in infos.items() if info is not None}
+  out = {k: v for k, v in values.items() if k not in infos}
+  if infos:
+    out["varphi_m"] = np.concatenate([np.asarray(values[k])[..., info.mask] for k, info in infos.items()], axis=-1)
   return out
 
 
@@ -185,10 +224,33 @@ def evaluate(data, model_spec, n_points=3):
             f"beta_{geo_kind}_dev": rng.normal(size=(n_geos, n)),
             effect: rng.uniform(0.2, 4, size=n) if kind == "rf" else rng.uniform(0.005, 0.1, size=n),
         }
+    for kind, info in [("m", ctx._media_changepoint_info), ("rf", ctx._rf_changepoint_info)]:
+      if info is not None:
+        theta |= {
+            f"zeta_{kind}": rng.uniform(0.1, 1, size=info.n_channels),
+            f"varphi_{kind}": rng.normal(size=info.mask.shape) * info.mask,
+        }
+    names = effect_names(model_spec)
+    for place, name in names.items():
+      if place in theta and "contribution" in name and "contribution" not in place:
+        theta[place] = theta[place] / 40
     theta = {k: np.asarray(v, dtype=np.float64) for k, v in theta.items()}
-    value, grad = jax.value_and_grad(lambda x: density.log_prob(**x))(theta)
+    limit = ctx.aggregate_baseline_constraint
+
+    def log_prob(x):
+      x = {names.get(k, k): v for k, v in x.items()}
+      if limit is not None:
+        rotated = limit.knot_rotation_matrix @ x.pop("knot_values")
+        x |= {"rotated_knot_0": rotated[0], "rotated_knot_rest": rotated[1:]}
+      return density.log_prob(**x)
+
+    if limit is not None:
+      # Far enough from a negative baseline.
+      theta["knot_values"] += 5 * limit.knot_rotation_matrix[0]
+    value, grad = jax.value_and_grad(log_prob)(theta)
     keep = [k for k in theta if k not in fixed]
-    merge = lambda x: merge_frequency(x, {k: np.full(theta[k].shape, np.nan) for k in fixed if k in theta})
+    fill = {k: np.full(theta[k].shape, np.nan) for k in fixed if k in theta}
+    merge = lambda x: merge_frequency(merge_changepoints(ctx, x), fill)
     flat = lambda x: np.asarray(x, dtype=np.float64).T.ravel().tolist()
     points.append({
         "log_density": float(value),
@@ -267,5 +329,53 @@ if __name__ == "__main__":
               roi_calibration=CALIBRATION,
               rf_roi_calibration=spec.CalibrationSpec([spec.DateRange("2022-01-03", "2022-06-27")])),
           n_points=2),
+      # The spend of a period depends on how the total is split.
+      "total_spend": evaluate(
+          load_total_spend(),
+          spec.ModelSpec(
+              knots=10,
+              roi_calibration=CALIBRATION,
+              rf_roi_calibration=spec.CalibrationSpec([spec.DateRange("2022-01-03", "2022-06-27")])),
+          n_points=2),
+      "national_mroi": evaluate(load_data(geo=False), spec.ModelSpec(media_prior_type="mroi"), n_points=2),
+      "frequency_prior_types": evaluate(
+          load_frequency(organic=False),
+          spec.ModelSpec(prior=sampled_slope, knots=10, media_prior_type="contribution", rf_prior_type="mroi"),
+          n_points=2),
+      "coefficient": evaluate(
+          load_frequency(organic=True),
+          spec.ModelSpec(
+              knots=10, media_prior_type="coefficient", organic_media_prior_type="coefficient",
+              organic_rf_prior_type="coefficient"),
+          n_points=2),
+      "normal_coefficient": evaluate(
+          load_data(geo=True, n_treatments=1),
+          spec.ModelSpec(
+              media_effects_dist="normal", knots=10, media_prior_type="coefficient",
+              non_media_treatments_prior_type="coefficient"),
+          n_points=2),
+      "national_changepoints": evaluate(
+          load_data(geo=False),
+          spec.ModelSpec(
+              changepoints={"Channel1": ["2023-01-02", "2022-01-03"]}, media_prior_type="coefficient",
+              changepoint_media_prior_type="coefficient"),
+          n_points=2),
+      # Log-normal effects for these channels alone.
+      "changepoints": evaluate(
+          load_frequency(organic=False),
+          spec.ModelSpec(
+              media_effects_dist="normal", knots=10,
+              changepoints={"Channel1": ["2022-01-03", "2023-01-02"], "Channel3": ["2022-06-27"]}),
+          n_points=2),
+      "normal_changepoints": evaluate(
+          load_data(geo=True, media_only_dates=5),
+          spec.ModelSpec(
+              hill_before_adstock=True, knots=10, media_prior_type="mroi", changepoint_media_prior_type="mroi",
+              changepoint_media_effects_dist="normal",
+              changepoints={"Channel0": ["2022-06-27"], "Channel2": ["2022-01-03", "2023-01-02"]}),
+          n_points=2),
+      "positive_baseline": evaluate(
+          load_data(geo=True, media_only_dates=5, n_treatments=1),
+          spec.ModelSpec(knots=10, allows_negative_aggregate_baseline=False)),
   }
   (DATA / "density.json").write_text(json.dumps(cases).replace("NaN", "null"))

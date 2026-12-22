@@ -58,11 +58,11 @@ Claudeに頼むだけで、CSVの確認、学習、予算の最適化、レポ�
 
 <sub>Mac(M1 Pro)のCPUで、どちらも4チェーン、保存は1チェーン1,000回。準備の計算は、本家が1,500回、こちらが1,000回と、本家のほうが500回多い設定です。1回ずつ別の時に測った値なので、目安です。</sub>
 
-本家の機能のうち、時期で変わる広告効果、将来の計画での予測、複数モデルの予算最適化などには未対応です。一覧は [UPSTREAM.md](UPSTREAM.md) にあります。
+本家の機能のうち、保存形式の読み書きなど、Python環境向けのものには対応しません。一覧は [UPSTREAM.md](UPSTREAM.md) にあります。
 
 ## 使い方の詳細
 
-- ツール: `find_csv`、`preview_file`、`register_dataset`、`run_eda`、`fit_model`、`get_run`、`cancel_run`、`get_results`、`optimize_budget`、`create_report`、`create_eda_report`、`open_dashboard`、`list_items`
+- ツール: `find_csv`、`preview_file`、`register_dataset`、`run_eda`、`prior_from_experiments`、`fit_model`、`get_run`、`cancel_run`、`get_results`、`optimize_budget`、`create_report`、`create_eda_report`、`open_dashboard`、`list_items`
 - レポートは2種類。学習の結果(`create_report`)と、学習前のデータ確認(`create_eda_report`)。どちらも、ネットにつながらなくても開ける1つのHTMLと、同じページのPowerPointを作る
 - PowerPointは、文字、表、図形を編集できる。推定と実績のグラフは、Excelのデータが付いたPowerPointのグラフ。ほかのグラフは図形
 - 通貨と、チャネルなどの表示名を指定できる。レポートと管理画面はライトとダークを切り替えられ、最初はPCの設定に合わせる。印刷とPowerPointは常にライト
@@ -104,7 +104,7 @@ claude --plugin-dir target/dist/meridian-mcp-plugin.zip
 <details>
 <summary>学習エンジンの構成と、本家との比較のやり直し方</summary>
 
-- `data` / `model` / `sample`: CSVの読み込み、全国・地域別モデル、有料・オーガニックメディア、リーチと頻度、アドストック、Hill(チャネルごとに無効化可)、ノット、ROI事前分布、NUTSによる学習
+- `data` / `model` / `sample`: CSVの読み込み、全国・地域別モデル、有料・オーガニックメディア、リーチと頻度、アドストック、Hill(チャネルごとに無効化可)、ノット、事前分布(ROI、限界ROI、寄与度、係数)、NUTSによる学習
 - `analysis`: 貢献度、ROI、限界ROI、CPIK、ベースライン、反応曲線、最適頻度
 - `eda`: 学習前のデータの確認(相関、VIF、ばらつきと外れ値、費用と媒体量の矛盾、地域・時間との共線性、人口との相関、事前分布から見た負のベースラインの確率)
 - `health`: 学習後のモデルの確認(R-hat、負のベースライン、事後予測、当てはまり、ROIの妥当性など)と、本家と同じ健全性スコア

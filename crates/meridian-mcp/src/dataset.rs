@@ -170,7 +170,7 @@ fn problems(bytes: &[u8], columns: &Columns) -> Result<Vec<Problem>> {
     }
     let not_media = columns.controls.iter().chain(&columns.non_media_treatments);
     numeric.extend(not_media.map(|c| (c.as_str(), true, true)));
-    numeric.extend(columns.channels.iter().map(|c| (c.spend.as_str(), true, false)));
+    numeric.extend(columns.channels.iter().filter_map(|c| Some((c.spend.name()?.as_str(), true, false))));
     let paid = columns.channels.iter().map(|c| (&c.media, &c.frequency));
     let organic = columns.organic_media.iter().map(|c| (&c.media, &c.frequency));
     for (media, frequency) in paid.chain(organic) {

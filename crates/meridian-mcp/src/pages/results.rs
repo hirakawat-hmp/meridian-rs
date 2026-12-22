@@ -2,11 +2,12 @@
 
 use std::f64::consts::PI;
 
+use meridian::analysis::ChangingEffect;
 use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
-    Explored, Stat, Words, balanced, commas, date_ticks, decimals, everywhere, finish, fit, grid,
+    Explored, Stat, Words, balanced, commas, date, date_ticks, decimals, everywhere, finish, fit, grid,
     no_outliers, number, numbered, outliers_title, path, percent, to_check,
 };
 use crate::error::Result;
@@ -177,6 +178,20 @@ struct Asked {
     target_mroi: Option<f64>,
     /// How far each channel may fall and rise.
     max_change: Vec<(f64, f64)>,
+    changing_effect: ChangingEffect,
+    /// The first and the last one.
+    dates: [String; 2],
+}
+
+impl Asked {
+    /// The period, if it is not that of the report.
+    fn period(&self, w: &Words) -> String {
+        let [first, last] = &self.dates;
+        if w.dates.first() == Some(first) && w.dates.last() == Some(last) {
+            return String::new();
+        }
+        format!("対象は{}〜{}。", date(first), date(last))
+    }
 }
 
 #[derive(Deserialize)]
@@ -254,7 +269,8 @@ pub fn pages(data: &Value, w: &Words) -> Result<Vec<Page>> {
         full_funnel(funnel, &d.channels, w, &mut out);
     }
     if let (Some(budget), Some(asked)) = (&d.optimization, &d.optimize) {
-        optimization(budget, asked, w, &mut out);
+        let changes = d.spec["model"]["changepoints"].as_object().is_some_and(|c| !c.is_empty());
+        optimization(budget, asked, changes, w, &mut out);
     }
     settings(&d, w, &mut out);
     Ok(finish(out))
@@ -267,17 +283,9 @@ pub fn is_doubtful(data: &Value) -> bool {
 }
 
 /// Knots of the time effect, and whether there is one for each date.
-fn sections(d: &Data, w: &Words) -> (usize, bool) {
-    let n_dates = d.dataset["summary"]["n_dates"].as_u64().unwrap_or_default() as usize;
-    let n = match &d.spec["model"]["knots"] {
-        Value::Object(o) => match o.values().next() {
-            Some(Value::Array(at)) => at.len(),
-            count => count.and_then(Value::as_u64).unwrap_or_default() as usize,
-        },
-        _ if w.geos == 1 => 1,
-        _ => n_dates,
-    };
-    (n, n > 1 && n == n_dates)
+fn sections(d: &Data) -> (usize, bool) {
+    let n = d.eda.models[0].n_knots;
+    (n, n > 1 && Some(n as u64) == d.dataset["summary"]["n_dates"].as_u64())
 }
 
 /// The channels among `raw` whose spend varies the reach alone, which has no saturation.
@@ -453,16 +461,25 @@ fn findings(paid: &[Paid], d: &Data, w: &Words) -> Vec<(String, String)> {
             }
         }
     }
-    if let Some(budget) = &d.optimization
+    if let (Some(budget), Some(asked)) = (&d.optimization, &d.optimize)
         && let (Some(before), Some(after)) = (budget.before.last(), budget.after.last())
     {
         let gain = after.incremental_outcome.mean - before.incremental_outcome.mean;
         if gain > 0.0 {
-            let body = format!("広告費{}の場合。「予算配分」のページに載せた。", w.money(after.spend));
+            let (spend, period) = (w.money(after.spend), asked.period(w));
+            let body = format!("広告費{spend}の場合。{period}「予算配分」のページに載せた。");
             out.push((format!("配分を変えると約{}増える見込み", w.amount(gain)), body));
         }
     }
     out
+}
+
+/// A note for pages that the choice of geos does not change. Empty without one.
+fn about_all_geos(w: &Words) -> String {
+    if w.chosen_geos.is_empty() {
+        return String::new();
+    }
+    format!("この確認は、全{}地域が対象。", w.geos)
 }
 
 fn outliers(e: &Explored, w: &Words, out: &mut Vec<Page>) {
@@ -470,6 +487,7 @@ fn outliers(e: &Explored, w: &Words, out: &mut Vec<Page>) {
     let title = outliers_title(&e.outliers, w);
     let checks = to_check(e, w);
     let national = w.geos == 1;
+    let about = about_all_geos(w);
     let lead = if national {
         format!("学習の前に行った確認。ふだんの動きから大きく離れた{every}の数を、項目ごとに数えた。")
     } else {
@@ -481,6 +499,7 @@ fn outliers(e: &Explored, w: &Words, out: &mut Vec<Page>) {
         page.add(no_outliers(e, w));
         page.add(text(976.0, 136.0, 256.0, "確かめること").size(18.0).bold());
         page.points(976.0, 172.0, 256.0, 152.0, &checks[..checks.len().min(3)]);
+        page.note(about);
         out.push(page);
         return;
     }
@@ -527,7 +546,7 @@ fn outliers(e: &Explored, w: &Words, out: &mut Vec<Page>) {
             let sizes = vec![vec![w.period(), n, commas(e.n_parameters as f64)]];
             let columns = [("期間", 360.0, false), ("データ点", 150.0, false), ("推定する値", 150.0, false)];
             page.add(Table { row_height: 36.0, ..Table::new(196.0, 560.0, &columns, sizes).size(16.0) });
-            page.note("地域番号は、データの並び順。");
+            page.note(format!("{about}地域番号は、データの並び順。"));
         }
         page.add(text(976.0, 136.0, 256.0, "確かめること").size(18.0).bold());
         page.points(976.0, 172.0, 256.0, 152.0, &checks[..checks.len().min(3)]);
@@ -567,8 +586,7 @@ fn health(d: &Data, w: &Words, out: &mut Vec<Page>) {
             _ => 2,
         });
         let spec = if i == 0 { &d.spec["model"] } else { &d.spec["full_funnel"]["model"] };
-        let has_holdout = !spec["holdout"].is_null();
-        let rows = checks.iter().map(|c| check_row(c, has_holdout, w)).collect();
+        let rows = checks.iter().map(|c| check_row(c, spec, w)).collect();
         let columns = [
             ("確認", 160.0, false),
             ("判定", 100.0, false),
@@ -578,19 +596,21 @@ fn health(d: &Data, w: &Words, out: &mut Vec<Page>) {
         ];
         let table = Table::new(LEFT, 136.0, &columns, rows).size(15.0).red(failed);
         page.add(table.pages(52.0, 500.0).swap_remove(0));
+        let mut note = about_all_geos(w);
         if let Some(other) = d.health.models.get(1).filter(|m| i == 0 && bad(m) == 0) {
             let n = other.health.checks.len();
-            page.note(format!(
+            note += &format!(
                 "{}のモデルの結果。{}のモデル（「フルファネル」で使用）も、{n}項目すべてが基準内。",
                 w.outcome(),
                 w.name(&other.model)
-            ));
+            );
         }
+        page.note(note);
         out.push(page);
     }
 }
 
-fn check_row(c: &Check, has_holdout: bool, w: &Words) -> Vec<String> {
+fn check_row(c: &Check, spec: &Value, w: &Words) -> Vec<String> {
     let value = |f: fn(f64) -> String| c.value.map_or("計算できない".into(), f);
     let (name, result, limit, meaning) = match c.check.as_str() {
         "convergence" => (
@@ -599,6 +619,9 @@ fn check_row(c: &Check, has_holdout: bool, w: &Words) -> Vec<String> {
             "1.2未満",
             "学習を繰り返しても、同じ答えになるか",
         ),
+        "baseline" if spec["positive_total_baseline"] == true => {
+            ("ベースライン", "合計が負にならない設定".into(), "–", "設定で防いでいるので、確認にはならない")
+        }
         "baseline" => (
             "ベースライン",
             value(|v| format!("負になる確率 {}", percent(v, 0))),
@@ -611,7 +634,7 @@ fn check_row(c: &Check, has_holdout: bool, w: &Words) -> Vec<String> {
             "0.05以上",
             "成果の合計を再現できているか",
         ),
-        "goodness_of_fit" if has_holdout => (
+        "goodness_of_fit" if !spec["holdout"].is_null() => (
             "当てはまり",
             value(|v| format!("R²の最小 {}", decimals(v, 2))),
             "0より大きい",
@@ -653,7 +676,7 @@ fn check_row(c: &Check, has_holdout: bool, w: &Words) -> Vec<String> {
         let bad: Vec<&str> =
             c.channels.iter().filter(|c| c.status != "pass").map(|c| c.channel.as_str()).collect();
         if bad.is_empty() {
-            "全チャネルで基準内".into()
+            "基準外のチャネルはない".into()
         } else {
             format!("基準外：{}", w.who(bad))
         }
@@ -739,7 +762,7 @@ fn accuracy(d: &Data, w: &Words) -> Page {
     let loose = if holdout.is_some() {
         let each = if w.geos > 1 { format!("地域と{every}") } else { every.to_string() };
         format!("ずれは、{each}ごとの差の合計を、実績の合計で割った値。")
-    } else if sections(d, w).1 {
+    } else if sections(d).1 {
         format!(
             "時間の区切りが{every}ごとにあるので、全国の合計は合いやすい。ずれの小ささは、予測の正しさを示さない。"
         )
@@ -784,8 +807,9 @@ fn contributions(c: &Channels, w: &Words) -> Page {
         (format!("施策 {treated:.0}%"), treated_at, width[2]),
         (format!("広告 {:.0}%", ads.mean), cut_at, width[3]),
     ];
-    let mut above_until = 0.0;
-    for (i, (label, x, room)) in names.into_iter().enumerate() {
+    // From the right, where the small parts are, so that none is pushed off the page.
+    let mut above_from = RIGHT;
+    for (i, (label, x, room)) in names.into_iter().enumerate().rev() {
         if parts[i] == 0.0 {
             continue;
         }
@@ -794,8 +818,8 @@ fn contributions(c: &Channels, w: &Words) -> Page {
         if wide + 24.0 <= room {
             page.add(text(x + 12.0, 206.0, room - 12.0, label).size(16.0).bold().color(color));
         } else {
-            let x = x.min(RIGHT - wide - 4.0).max(above_until);
-            above_until = x + wide + 16.0;
+            let x = x.min(above_from - wide - 4.0);
+            above_from = x - 12.0;
             page.add(text(x, 146.0, wide + 4.0, label).size(16.0).bold());
         }
     }
@@ -1364,7 +1388,14 @@ fn full_funnel(f: &Funnel, c: &Channels, w: &Words, out: &mut Vec<Page>) {
     }
 }
 
-fn optimization(b: &Budget, asked: &Asked, w: &Words, out: &mut Vec<Page>) {
+fn optimization(b: &Budget, asked: &Asked, changes: bool, w: &Words, out: &mut Vec<Page>) {
+    let effect = match &asked.changing_effect {
+        ChangingEffect::Latest if changes => "途中で変わる広告効果は、最後の値を使った。".into(),
+        ChangingEffect::On(day) if changes => {
+            format!("途中で変わる広告効果は、{}の値を使った。", date(day))
+        }
+        _ => String::new(),
+    };
     let (Some((before, from)), Some((after, to))) = (b.before.split_last(), b.after.split_last()) else {
         return;
     };
@@ -1390,7 +1421,7 @@ fn optimization(b: &Budget, asked: &Asked, w: &Words, out: &mut Vec<Page>) {
     } else {
         ""
     };
-    let lead = format!("{goal}{caution}");
+    let lead = format!("{}{goal}{caution}", asked.period(w));
     let n = from.len();
     let range = |i: usize| {
         let (down, up) = asked.max_change.get(i).copied().unwrap_or_default();
@@ -1469,7 +1500,9 @@ fn optimization(b: &Budget, asked: &Asked, w: &Words, out: &mut Vec<Page>) {
             notes.push(("動かせる幅を変えて比べたい".to_string(), body));
         }
         page.points(876.0, 340.0, 356.0, 130.0, &notes);
-        page.note("細い線は、動かせる範囲。灰色の縦線が今の広告費。地域と時期の配り方は過去と同じとした。");
+        page.note(format!(
+            "細い線は、動かせる範囲。灰色の縦線が今の広告費。地域と時期の配り方は過去と同じとした。{effect}"
+        ));
         out.push(page);
     }
     let has_frequency = b.frequency.iter().any(Option::is_some);
@@ -1520,8 +1553,9 @@ fn optimization(b: &Budget, asked: &Asked, w: &Words, out: &mut Vec<Page>) {
 fn settings(d: &Data, w: &Words, out: &mut Vec<Page>) {
     let model = &d.spec["model"];
     let sampling = |key: &str| d.sampling[key].as_f64().map_or("–".into(), commas);
-    let (n_sections, by_date) = sections(d, w);
+    let (n_sections, by_date) = sections(d);
     let how = match &model["knots"] {
+        Value::String(s) if s == "automatic" => "（KPIの動きから自動で選択）".into(),
         Value::Object(o) if !o.contains_key("count") => "（時期を指定）".into(),
         _ if by_date => format!("（{}ごと）", w.every()),
         _ if n_sections == 1 => "（時期による変化なし）".into(),
@@ -1533,8 +1567,22 @@ fn settings(d: &Data, w: &Words, out: &mut Vec<Page>) {
         _ if model["adstock_decay"][0] == "binomial" => "二項で減衰",
         _ => "等比で減衰",
     };
+    let roi_default = if w.revenue {
+        "既定の対数正規（0.2、0.9）"
+    } else {
+        "既定（KPIに合わせて計算）"
+    };
+    // Models from before there were types have none.
+    let types = model["paid_prior_types"].as_array().map_or(&[][..], Vec::as_slice);
+    let (name, field, default) = match types.first().and_then(Value::as_str) {
+        _ if types.iter().any(|t| *t != types[0]) => ("広告の事前分布", "", "種類をチャネルごとに指定"),
+        Some("mroi") => ("限界ROIの事前分布", "mroi_m", "既定の対数正規（0、0.5）"),
+        Some("contribution") => ("寄与度の事前分布", "contribution_m", ""),
+        Some("coefficient") => ("係数の事前分布", "beta_m", ""),
+        _ => ("ROIの事前分布", "roi_m", roi_default),
+    };
     let mut rows = vec![
-        vec!["ROIの事前分布".into(), prior(&model["priors"]["roi_m"], w.revenue)],
+        vec![name.into(), prior(&model["priors"][field], default)],
         vec!["効果が続く期間".into(), format!("最長{}{}（{decay}）", model["max_lag"], w.every())],
         vec!["時間の区切り".into(), knots],
         vec![
@@ -1551,6 +1599,13 @@ fn settings(d: &Data, w: &Words, out: &mut Vec<Page>) {
         vec!["対象の期間".into(), w.period()],
         vec!["エンジン".into(), d.engine.clone()],
     ];
+    if !w.chosen_geos.is_empty() {
+        let names = fit(&w.chosen_geos.join("、"), 16.0, 380.0);
+        rows.insert(rows.len() - 1, vec!["対象の地域".into(), format!("{}（{names}）", w.place())]);
+    }
+    if model["positive_total_baseline"] == true {
+        rows.insert(3, vec!["ベースライン".into(), "合計が負にならないように制限".into()]);
+    }
     let holdout = &model["holdout"];
     if !holdout.is_null() {
         let what = match (holdout["random"]["ratio"].as_f64(), holdout["periods"].as_array()) {
@@ -1564,6 +1619,14 @@ fn settings(d: &Data, w: &Words, out: &mut Vec<Page>) {
     if let Some(periods) = model["roi_calibration"].as_array().filter(|p| !p.is_empty()) {
         let what = format!("指定した期間{}件（指定のないチャネルは全期間）", periods.len());
         rows.insert(1, vec!["ROIの想定の対象".into(), what]);
+    }
+    if let Some(changes) = model["changepoints"].as_object().filter(|c| !c.is_empty()) {
+        let one = |(channel, dates): (&String, &Value)| {
+            let dates = dates.as_array().into_iter().flatten().filter_map(Value::as_str).map(date);
+            format!("{}（{}）", w.name(channel), dates.collect::<Vec<_>>().join("、"))
+        };
+        let what = changes.iter().map(one).collect::<Vec<_>>().join("、");
+        rows.insert(1, vec!["効果が変わる日".into(), fit(&what, 16.0, 760.0)]);
     }
     let columns = [("レポートでの名前", 230.0, false), ("CSVの列", 330.0, false)];
     let tables = Table::new(LEFT, 136.0, &columns, w.columns()).pages(48.0, 500.0);
@@ -1587,7 +1650,7 @@ fn settings(d: &Data, w: &Words, out: &mut Vec<Page>) {
     }
 }
 
-fn prior(value: &Value, revenue: bool) -> String {
+fn prior(value: &Value, default: &str) -> String {
     let one = |p: &Value| {
         let (name, of) = p.as_object().and_then(|o| o.iter().next())?;
         let name = match name.as_str() {
@@ -1596,6 +1659,7 @@ fn prior(value: &Value, revenue: bool) -> String {
             "half_normal" => "半正規",
             "uniform" => "一様",
             "beta" => "ベータ",
+            "gamma" => "ガンマ",
             "fixed" => "固定",
             "truncated_normal" => "切断正規",
             "shifted_log_normal" => "ずらした対数正規",
@@ -1608,8 +1672,7 @@ fn prior(value: &Value, revenue: bool) -> String {
         Some(format!("{name}（{}）", numbers.join("、")))
     };
     match value.as_array().map(Vec::as_slice) {
-        None | Some([]) if revenue => "既定の対数正規（0.2、0.9）".into(),
-        None | Some([]) => "既定（KPIに合わせて計算）".into(),
+        None | Some([]) => default.into(),
         Some([p]) => one(p).unwrap_or_else(|| "–".into()),
         Some(_) => "チャネルごとに指定".into(),
     }
@@ -1618,6 +1681,8 @@ fn prior(value: &Value, revenue: bool) -> String {
 #[cfg(test)]
 #[allow(clippy::single_range_in_vec_init)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]
@@ -1628,5 +1693,35 @@ mod tests {
         // The last reaches the first, though its neighbor does not.
         assert_eq!(ties(&[stat(9.0, 11.0), stat(7.0, 8.0), stat(2.0, 10.0)]), vec![0..3]);
         assert_eq!(ties(&[stat(5.0, 6.0), stat(3.0, 4.0)]), []);
+    }
+
+    /// Small parts at the right edge have their names side by side above them.
+    #[test]
+    fn small_contributions_stay_on_the_page() {
+        let columns = json!({ "time": "t", "kpi": "k", "kpi_type": "non_revenue", "channels": [] });
+        let w = Words {
+            currency: String::new(),
+            names: Default::default(),
+            columns: serde_json::from_value(columns).unwrap(),
+            revenue: false,
+            geos: 1,
+            chosen_geos: vec![],
+            dates: vec![],
+        };
+        let stat = |mean: f64| json!({ "mean": mean, "ci_low": mean, "ci_high": mean });
+        let part = |share: f64| json!({ "channel": "a", "incremental_outcome": stat(share), "pct_of_contribution": stat(share) });
+        for [organic, treated, ads] in [[0.0, 2.0, 6.0], [1.0, 1.0, 1.0], [30.0, 0.5, 0.5]] {
+            let mut paid = part(ads);
+            for (key, value) in
+                [("spend", json!(1)), ("pct_of_spend", json!(100)), ("roi", stat(1.0)), ("cpik", stat(1.0))]
+            {
+                paid[key] = value;
+            }
+            let channels = json!({
+                "paid": [paid, paid], "organic": [part(organic)], "treatments": [part(treated)],
+                "baseline": { "pct_of_contribution": stat(100.0 - organic - treated - ads) },
+            });
+            crate::slide::check(&[contributions(&serde_json::from_value(channels).unwrap(), &w)]);
+        }
     }
 }

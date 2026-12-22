@@ -13,8 +13,9 @@
 }
 ```
 
-Only `model_id` is needed. Without a `period` of its own, `optimize` takes that
-of the report. `names` maps names in the data to those to show.
+Only `model_id` is needed. `geos` limits the results to some geos, but not the
+pages on the data and the checks. `optimize` is for the same geos, and for the
+same period unless it has its own. `names` maps names in the data to those to show.
 
 The result has the `path` of the HTML file and the `pptx_path` of the PowerPoint
 file with the same pages. With a `template_path`, there is only the HTML file.
@@ -43,7 +44,7 @@ Rules:
 | :--- | :--- |
 | `project`, `dataset`, `model`, `created_at`, `engine` | Names and dates. `dataset` has `summary` and `mapping`. |
 | `outcome` | `revenue` or `kpi`: the unit of all outcomes. |
-| `period`, `spec`, `sampling`, `optimize` | The settings. |
+| `period`, `geos`, `spec`, `sampling`, `optimize` | The settings. |
 | `pages` | The pages as drawn, 1280 by 720: what the original template shows. A template with a layout of its own can ignore it. |
 | `eda` | `models[].findings[]`, as from `run_eda`. |
 | `channels`, `response_curves`, `time_series`, `health` | As from `get_results`. |

@@ -31,6 +31,6 @@ fn main() -> meridian::Result<()> {
     let model = Model::new(&sample_data::load(true, true, 0), &ModelSpec::default())?;
     let start = Instant::now();
     sample_posterior(&model, &SampleSettings { seed: 1, ..Default::default() })?;
-    println!("geo: {:.1} s per fit, 4 chains of 2,000 draws", start.elapsed().as_secs_f64());
+    println!("geo: {:.1} s per fit, 4 chains of 5,000 draws", start.elapsed().as_secs_f64());
     Ok(())
 }

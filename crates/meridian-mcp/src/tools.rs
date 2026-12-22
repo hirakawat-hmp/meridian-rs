@@ -5,13 +5,17 @@ use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use meridian::analysis::{Analyzer, Scope};
-use meridian::data::{Columns, InputData};
+use meridian::analysis::{Analyzer, ChangingEffect, Scope};
+use meridian::calibration::{Experiment, roi_prior};
+use meridian::data::{Channel, Columns, InputData};
 use meridian::eda::{Eda, check_priors, explore};
 use meridian::health::review;
 use meridian::model::Model;
-use meridian::optimize::{Goal, Options, optimize};
+use meridian::optimize::{Goal, Options, optimize, optimize_together};
+use meridian::plan::Plan;
+use meridian::prior::Prior;
 use meridian::sample::SampleSettings;
+use meridian::transform::Knots;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
@@ -70,6 +74,23 @@ struct RunEda {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct PriorFromExperiments {
+    dataset_id: String,
+    /// A paid channel.
+    channel: String,
+    experiments: Vec<Experiment>,
+    /// What was believed about the ROI before. By default, any positive ROI alike.
+    baseline: Option<Prior>,
+    /// The expected adstock decay per period, from 0 to 1. 0.5 by default. Give the mean of
+    /// `alpha_m` if the spec sets it.
+    alpha: Option<f64>,
+    /// The one to fit. Its `max_lag` and `adstock_decay` count.
+    #[serde(default)]
+    spec: Spec,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct FitModel {
     dataset_id: String,
     /// What to call the run and its model.
@@ -108,7 +129,8 @@ pub enum ResultKind {
     Channels,
     /// Incremental outcome by channel at 0 to 2 times the past spend.
     ResponseCurves,
-    /// ROI by frequency and the best frequency, for channels with reach and frequency.
+    /// ROI by frequency and the best frequency, for channels with reach and frequency that ran in
+    /// the period and geos.
     Frequency,
     /// ROI by channel, split into the effect through the brand metric and the rest, and the
     /// effect on that metric.
@@ -127,6 +149,8 @@ struct GetResults {
     kind: ResultKind,
     #[serde(default)]
     period: Period,
+    /// All geos by default. `health` is always of all.
+    geos: Option<Vec<String>>,
 }
 
 /// How far spend may move, as a fraction of the spend before optimization.
@@ -143,6 +167,15 @@ pub struct Bound {
 #[serde(deny_unknown_fields)]
 struct OptimizeBudget {
     model_id: String,
+    /// Further models that share the budget, such as those of other countries. Their spend must not
+    /// overlap, and must be in the same currency. Channels of the same name are moved as one, and
+    /// each model keeps its past share of them. The result is in means, split by model under
+    /// `models`, and the defaults are bounds of 0.3 and the frequency of the past.
+    #[serde(default)]
+    other_model_ids: Vec<String>,
+    /// A CSV of media or spend on dates to come, with the column names of the dataset. `before` is
+    /// then what the plan is expected to bring, and `period` is of the plan.
+    plan_path: Option<String>,
     #[serde(flatten)]
     optimize: Optimize,
 }
@@ -162,6 +195,12 @@ pub struct Optimize {
     bounds: Vec<Bound>,
     #[serde(default)]
     pub period: Period,
+    /// The geos whose spend to split. All by default.
+    pub geos: Option<Vec<String>>,
+    /// Which effect the channels with `changepoints` have, before and after. `latest` by
+    /// default: that of the last changepoint on all dates.
+    #[serde(default)]
+    pub changing_effect: ChangingEffect,
     /// Also move channels with reach and frequency to their best frequency. True by default.
     use_optimal_frequency: Option<bool>,
     max_frequency: Option<f64>,
@@ -173,7 +212,10 @@ pub struct CreateReport {
     pub model_id: String,
     #[serde(default)]
     pub period: Period,
-    /// Adds a budget proposal, with the arguments of optimize_budget.
+    /// All geos by default.
+    pub geos: Option<Vec<String>>,
+    /// Adds a budget proposal, with the arguments of optimize_budget. It is for the geos of the
+    /// report.
     pub optimize: Option<Optimize>,
     /// The unit of all money in the data, such as `円`. Ask the user: without it, amounts
     /// have no unit.
@@ -255,6 +297,18 @@ impl Server {
     }
 
     #[tool(
+        description = "Turns the results of experiments on a paid channel, such as a geo holdout or a lift test, into a prior on its ROI. It changes nothing: put the prior into roi_m of the spec, at the place of the channel, with the default for the others, since a single prior counts for all channels. Older and shorter experiments, and those at other levels of spend, count less",
+        annotations(read_only_hint = true)
+    )]
+    fn prior_from_experiments(&self, Parameters(args): Parameters<PriorFromExperiments>) -> CallToolResult {
+        answer(|store| {
+            let data = Dataset::load(store, &args.dataset_id)?.data()?;
+            let (spec, alpha) = (&args.spec.model, args.alpha.unwrap_or(0.5));
+            Ok(to_json(&roi_prior(&data, spec, &args.channel, &args.experiments, args.baseline, alpha)?))
+        })
+    }
+
+    #[tool(
         description = "Starts to fit a model and returns its run_id at once. It takes from a minute to some tens of minutes and goes on if Claude is closed. One run at a time. Agree on the spec with the user first. With geo data, the default of a knot per date often fails to converge: about one knot a month, such as {\"count\": 36} for three years, is a good start"
     )]
     fn fit_model(&self, Parameters(args): Parameters<FitModel>) -> CallToolResult {
@@ -292,15 +346,35 @@ impl Server {
         annotations(read_only_hint = true)
     )]
     fn get_results(&self, Parameters(args): Parameters<GetResults>) -> CallToolResult {
-        answer(|store| results(&Fitted::load(store, &args.model_id)?, args.kind, &args.period.into()))
+        let scope = Scope { geos: args.geos, ..args.period.into() };
+        answer(|store| results(&Fitted::load(store, &args.model_id)?, args.kind, &scope))
     }
 
     #[tool(
-        description = "Splits a budget over the paid channels for the highest incremental outcome, or finds the spend that meets a target ROI. The split rests on mean response, so it comes without uncertainty of its own",
+        description = "Splits a budget over the paid channels for the highest incremental outcome, or finds the spend that meets a target ROI. With a plan_path, does so for a plan of dates to come, and forecasts what the plan brings. With other_model_ids, splits one budget over several models. The split rests on mean response, so it comes without uncertainty of its own",
         annotations(read_only_hint = true)
     )]
     fn optimize_budget(&self, Parameters(args): Parameters<OptimizeBudget>) -> CallToolResult {
-        answer(|store| budget(&Fitted::load(store, &args.model_id)?, args.optimize))
+        answer(|store| {
+            let fitted = Fitted::load(store, &args.model_id)?;
+            let plan = args.plan_path.map(|path| -> Result<Plan> {
+                let file = std::fs::File::open(dataset::allowed(store, &path, "csv")?)?;
+                Ok(Plan::from_csv(file, &fitted.mapping, &fitted.model.data)?)
+            });
+            let plan = plan.transpose()?;
+            if args.other_model_ids.is_empty() {
+                return budget(&fitted, args.optimize, plan);
+            }
+            let mut models = vec![(args.model_id, fitted)];
+            for id in args.other_model_ids {
+                if models.iter().any(|(other, _)| *other == id) {
+                    return Err(Error::invalid(format!("the model {id} is given twice")));
+                }
+                let fitted = Fitted::load(store, &id)?;
+                models.push((id, fitted));
+            }
+            joint_budget(&models, args.optimize, plan)
+        })
     }
 
     #[tool(
@@ -354,6 +428,9 @@ pub fn eda_stages(data: InputData, spec: Spec) -> Result<Vec<(Value, Eda)>> {
             "n_data_points": eda.n_data_points,
             "n_parameters": eda.n_parameters,
         });
+        if spec.knots == Knots::Automatic {
+            out["knots"] = json!(eda.knots);
+        }
         // Without this the priors cannot be checked, and the findings tell why.
         if let Ok(model) = Model::new(&data, &spec) {
             out["priors"] = to_json(&check_priors(&model, 500, 0)?);
@@ -400,7 +477,7 @@ pub fn results(fitted: &Fitted, kind: ResultKind, scope: &Scope) -> Result<Value
         }
         ResultKind::Frequency => {
             let curves = analyzer.frequency_curves(scope, None)?;
-            if curves.is_empty() {
+            if fitted.model.data.channels.iter().all(|c| c.frequency.is_none()) {
                 return Err(Error::invalid("no paid channel of this model has a frequency"));
             }
             json!({ "channels": to_json(&curves) })
@@ -430,10 +507,46 @@ pub fn results(fitted: &Fitted, kind: ResultKind, scope: &Scope) -> Result<Value
     })
 }
 
-pub fn budget(fitted: &Fitted, args: Optimize) -> Result<Value> {
+pub fn budget(fitted: &Fitted, args: Optimize, plan: Option<Plan>) -> Result<Value> {
     let analyzer = fitted.analyzer()?;
-    let channels = analyzer.paid_channels();
-    Ok(to_json(&optimize(&analyzer, &options(args, &channels)?)?))
+    let options = Options { plan, ..options(args, &analyzer.paid_channels())? };
+    Ok(to_json(&optimize(&analyzer, &options)?))
+}
+
+fn joint_budget(models: &[(String, Fitted)], mut args: Optimize, plan: Option<Plan>) -> Result<Value> {
+    // The defaults of Meridian for several models.
+    args.use_optimal_frequency.get_or_insert(false);
+    args.max_frequency.get_or_insert(10.0);
+    args.bounds.push(Bound { channel: None, max_decrease: 0.3, max_increase: 0.3 });
+    let analyzers = models.iter().map(|(id, fitted)| Ok((id.clone(), fitted.analyzer()?)));
+    let analyzers = analyzers.collect::<Result<Vec<_>>>()?;
+    let mut channels: Vec<&str> = vec![];
+    let mut warnings = vec![];
+    for (i, (id, fitted)) in models.iter().enumerate() {
+        let data = &fitted.model.data;
+        for (other_id, other) in &models[..i] {
+            let other = &other.model.data;
+            let same_geo = data.geos.len() > 1 && data.geos.iter().any(|g| other.geos.contains(g));
+            let is_shared = |c: &Channel| {
+                let mut others = other.channels.iter();
+                others.any(|o| o.name == c.name && (same_geo || o.spend == c.spend))
+            };
+            if data.channels.iter().any(is_shared) {
+                warnings.push(format!(
+                    "the models {other_id} and {id} share channels; if they count the same spend, it is counted twice"
+                ));
+            }
+        }
+        for c in &data.channels {
+            if !channels.contains(&c.name.as_str()) {
+                channels.push(&c.name);
+            }
+        }
+    }
+    let options = Options { plan, ..options(args, &channels)? };
+    let mut out = to_json(&optimize_together(&analyzers, &options)?);
+    out["warnings"] = json!(warnings);
+    Ok(out)
 }
 
 pub fn options(args: Optimize, channels: &[&str]) -> Result<Options> {
@@ -454,11 +567,12 @@ pub fn options(args: Optimize, channels: &[&str]) -> Result<Options> {
     };
     Ok(Options {
         goal,
+        effect: args.changing_effect,
         max_decrease: Some(channels.iter().map(|c| bound(c, |b| b.max_decrease)).collect()),
         max_increase: Some(channels.iter().map(|c| bound(c, |b| b.max_increase)).collect()),
         optimize_frequency: args.use_optimal_frequency.unwrap_or(true),
         max_frequency: args.max_frequency,
-        scope: args.period.into(),
+        scope: Scope { geos: args.geos, ..args.period.into() },
         ..Options::default()
     })
 }

@@ -31,6 +31,6 @@ Check with the user that both hold:
 *   `full_funnel.model` has settings of its own. Those of the KPI model, knots
     included, are not carried over.
 *   Both models must converge: the health of each is listed apart. The KPI model
-    has a harder shape, so propose `target_accept` 0.95 from the start.
+    has a harder shape, so propose `target_accept` 0.95.
 *   `get_results` of kind `full_funnel` splits the ROI into `indirect` (through
     the metric) and `remaining`.

@@ -1,6 +1,8 @@
 //! Meridian's simulated data; see `tests/data/README.md`.
 
-use meridian::data::{ChannelColumns, Columns, InputData, KpiType, OrganicColumns};
+use std::collections::BTreeMap;
+
+use meridian::data::{ChannelColumns, Columns, InputData, KpiType, OrganicColumns, SpendColumn};
 use meridian::holdout::{HeldOutPeriod, Holdout};
 use meridian::model::{MediaEffects, ModelSpec, TreatmentBaseline};
 
@@ -22,7 +24,7 @@ pub fn load(geo: bool, revenue: bool, media_only_dates: usize) -> InputData {
                 name: format!("Channel{i}"),
                 media: format!("Channel{i}_impression"),
                 frequency: None,
-                spend: format!("Channel{i}_spend"),
+                spend: format!("Channel{i}_spend").into(),
             })
             .collect(),
         organic_media: vec![],
@@ -61,6 +63,14 @@ pub fn holdout() -> Holdout {
     ])
 }
 
+#[allow(dead_code)]
+pub fn changepoints(by_channel: &[(&str, &[&str])]) -> BTreeMap<String, Vec<String>> {
+    let owned = |(channel, dates): &(&str, &[&str])| {
+        (channel.to_string(), dates.iter().map(|d| d.to_string()).collect())
+    };
+    by_channel.iter().map(owned).collect()
+}
+
 /// The data of a stage of Meridian's full-funnel notebook.
 #[allow(dead_code)]
 pub fn load_funnel(stage: usize) -> InputData {
@@ -85,7 +95,7 @@ pub fn load_funnel(stage: usize) -> InputData {
                 name: name.to_string(),
                 media: format!("{name}_impression"),
                 frequency: None,
-                spend: format!("{name}_spend"),
+                spend: format!("{name}_spend").into(),
             })
             .collect(),
         organic_media: final_only("BrandedGQV_control")
@@ -100,6 +110,17 @@ pub fn load_funnel(stage: usize) -> InputData {
 /// The last channel has a reach and a frequency. If `organic`, the last two have no spend.
 #[allow(dead_code)]
 pub fn load_frequency(organic: bool) -> InputData {
+    load_spend(organic, |i| SpendColumn::Name(format!("Channel{i}_spend")))
+}
+
+/// `load_frequency(false)`, but with the spend known only in total.
+#[allow(dead_code)]
+pub fn load_total_spend() -> InputData {
+    let by_date = load_frequency(false);
+    load_spend(false, |i| SpendColumn::Total { total: by_date.channels[i].spend.iter().sum() })
+}
+
+fn load_spend(organic: bool, spend: impl Fn(usize) -> SpendColumn) -> InputData {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/geo_media_rf.csv");
     let media = |i: usize| format!("Channel{i}_{}", if i == 3 { "reach" } else { "impression" });
     let frequency = |i: usize| (i == 3).then(|| "Channel3_frequency".to_string());
@@ -117,7 +138,7 @@ pub fn load_frequency(organic: bool) -> InputData {
                 name: format!("Channel{i}"),
                 media: media(i),
                 frequency: frequency(i),
-                spend: format!("Channel{i}_spend"),
+                spend: spend(i),
             })
             .collect(),
         organic_media: (n_paid..4)
