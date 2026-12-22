@@ -108,7 +108,8 @@ pub enum ResultKind {
     Channels,
     /// Incremental outcome by channel at 0 to 2 times the past spend.
     ResponseCurves,
-    /// ROI by frequency and the best frequency, for channels with reach and frequency.
+    /// ROI by frequency and the best frequency, for channels with reach and frequency that ran in
+    /// the period and geos.
     Frequency,
     /// ROI by channel, split into the effect through the brand metric and the rest, and the
     /// effect on that metric.
@@ -127,6 +128,8 @@ struct GetResults {
     kind: ResultKind,
     #[serde(default)]
     period: Period,
+    /// All geos by default. `health` is always of all.
+    geos: Option<Vec<String>>,
 }
 
 /// How far spend may move, as a fraction of the spend before optimization.
@@ -162,6 +165,8 @@ pub struct Optimize {
     bounds: Vec<Bound>,
     #[serde(default)]
     pub period: Period,
+    /// The geos whose spend to split. All by default.
+    pub geos: Option<Vec<String>>,
     /// Also move channels with reach and frequency to their best frequency. True by default.
     use_optimal_frequency: Option<bool>,
     max_frequency: Option<f64>,
@@ -173,7 +178,10 @@ pub struct CreateReport {
     pub model_id: String,
     #[serde(default)]
     pub period: Period,
-    /// Adds a budget proposal, with the arguments of optimize_budget.
+    /// All geos by default.
+    pub geos: Option<Vec<String>>,
+    /// Adds a budget proposal, with the arguments of optimize_budget. It is for the geos of the
+    /// report.
     pub optimize: Option<Optimize>,
     /// The unit of all money in the data, such as `円`. Ask the user: without it, amounts
     /// have no unit.
@@ -292,7 +300,8 @@ impl Server {
         annotations(read_only_hint = true)
     )]
     fn get_results(&self, Parameters(args): Parameters<GetResults>) -> CallToolResult {
-        answer(|store| results(&Fitted::load(store, &args.model_id)?, args.kind, &args.period.into()))
+        let scope = Scope { geos: args.geos, ..args.period.into() };
+        answer(|store| results(&Fitted::load(store, &args.model_id)?, args.kind, &scope))
     }
 
     #[tool(
@@ -400,7 +409,7 @@ pub fn results(fitted: &Fitted, kind: ResultKind, scope: &Scope) -> Result<Value
         }
         ResultKind::Frequency => {
             let curves = analyzer.frequency_curves(scope, None)?;
-            if curves.is_empty() {
+            if fitted.model.data.channels.iter().all(|c| c.frequency.is_none()) {
                 return Err(Error::invalid("no paid channel of this model has a frequency"));
             }
             json!({ "channels": to_json(&curves) })
@@ -458,7 +467,7 @@ pub fn options(args: Optimize, channels: &[&str]) -> Result<Options> {
         max_increase: Some(channels.iter().map(|c| bound(c, |b| b.max_increase)).collect()),
         optimize_frequency: args.use_optimal_frequency.unwrap_or(true),
         max_frequency: args.max_frequency,
-        scope: args.period.into(),
+        scope: Scope { geos: args.geos, ..args.period.into() },
         ..Options::default()
     })
 }

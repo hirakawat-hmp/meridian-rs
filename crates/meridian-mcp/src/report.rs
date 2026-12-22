@@ -78,6 +78,7 @@ fn words(
         names,
         revenue: data["outcome"] == "revenue",
         geos: data["dataset"]["summary"]["n_geos"].as_u64().unwrap_or(1) as usize,
+        chosen_geos: from_json::<Option<_>>(&data["geos"].to_string())?.unwrap_or_default(),
         columns,
         dates,
     })
@@ -267,13 +268,14 @@ fn collect(store: &Store, args: CreateReport) -> Result<Value> {
            "spec": from_json::<Value>(&row[3])?,
            "sampling": from_json::<Value>(&row[4])?,
            "period": to_json(&args.period),
+           "geos": to_json(&args.geos),
            "outcome": if data.revenue_per_kpi.is_some() { "revenue" } else { "kpi" },
        });
     let has_frequency = data.channels.iter().any(|c| c.frequency.is_some());
     out["eda"] = json!({ "models": explored(data, from_json(&row[3])?)? });
 
     let fitted = Fitted::load(store, &args.model_id)?;
-    let scope = Scope::from(args.period);
+    let scope = Scope { geos: args.geos, ..args.period.into() };
     let mut kinds = vec![
         ("channels", ResultKind::Channels),
         ("response_curves", ResultKind::ResponseCurves),
@@ -294,6 +296,11 @@ fn collect(store: &Store, args: CreateReport) -> Result<Value> {
         let analyzer = fitted.analyzer()?;
         let channels = analyzer.paid_channels();
         let mut options = options(budget, &channels)?;
+        // The pages name only the geos of the report.
+        if options.scope.geos.is_some() && options.scope.geos != scope.geos {
+            return Err(Error::invalid("give the geos of the budget as `geos` of the report"));
+        }
+        options.scope.geos = scope.geos;
         // The period of the report, unless the budget has its own.
         options.scope.start = options.scope.start.or(scope.start);
         options.scope.end = options.scope.end.or(scope.end);

@@ -12,7 +12,6 @@ If the documentation recommends one of these, say that it is not available here.
     a prior on the ROI, with `roi_calibration` for its dates.
 *   Choosing the number of knots automatically
 *   Media effects that change over time (`changepoints`)
-*   Results or budgets for some of the geos only
 *   Budgets with new data, such as future unit costs, or over several models
 *   Meridian GeoX, Scenario Planner in Looker Studio, and loading models saved
     by the Python package

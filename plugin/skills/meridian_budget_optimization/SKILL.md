@@ -46,6 +46,7 @@ anything else.
         spends.
     *   **Period**: whose spend and response to use (default: all dates). For a
         plan of a quarter, a recent or similar period is often better.
+    *   **Geos**: whose spend to split (default: all geos).
     *   **Frequency**: whether channels with reach and frequency also move to
         their best frequency (default: yes).
 *   **CHECKPOINT**: the scenario.

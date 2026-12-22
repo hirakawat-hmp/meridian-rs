@@ -47,6 +47,8 @@ A bound without `channel` is for all channels that have none of their own.
 *   **`bounds`**: how far spend may move, as a fraction. Defaults to 0.3 both
     ways for a budget, and to 1 for a target.
 *   **`period`**: `start` and `end`, inclusive, as yyyy-mm-dd.
+*   **`geos`**: a list of names. The budget is split over the channels within
+    these geos together, not between geos.
 *   **`use_optimal_frequency`**: true by default. Only for channels with reach
     and frequency.
 *   **`max_frequency`**: upper limit of the search for the best frequency.
