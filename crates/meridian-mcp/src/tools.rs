@@ -128,7 +128,8 @@ pub enum ResultKind {
     Channels,
     /// Incremental outcome by channel at 0 to 2 times the past spend.
     ResponseCurves,
-    /// ROI by frequency and the best frequency, for channels with reach and frequency.
+    /// ROI by frequency and the best frequency, for channels with reach and frequency that ran in
+    /// the period and geos.
     Frequency,
     /// ROI by channel, split into the effect through the brand metric and the rest, and the
     /// effect on that metric.
@@ -206,7 +207,8 @@ pub struct CreateReport {
     pub period: Period,
     /// All geos by default.
     pub geos: Option<Vec<String>>,
-    /// Adds a budget proposal, with the arguments of optimize_budget.
+    /// Adds a budget proposal, with the arguments of optimize_budget. It is for the geos of the
+    /// report.
     pub optimize: Option<Optimize>,
     /// The unit of all money in the data, such as `円`. Ask the user: without it, amounts
     /// have no unit.
@@ -456,7 +458,7 @@ pub fn results(fitted: &Fitted, kind: ResultKind, scope: &Scope) -> Result<Value
         }
         ResultKind::Frequency => {
             let curves = analyzer.frequency_curves(scope, None)?;
-            if curves.is_empty() {
+            if fitted.model.data.channels.iter().all(|c| c.frequency.is_none()) {
                 return Err(Error::invalid("no paid channel of this model has a frequency"));
             }
             json!({ "channels": to_json(&curves) })

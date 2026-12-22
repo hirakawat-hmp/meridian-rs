@@ -297,8 +297,12 @@ fn collect(store: &Store, args: CreateReport) -> Result<Value> {
         let analyzer = fitted.analyzer()?;
         let channels = analyzer.paid_channels();
         let mut options = options(budget, &channels)?;
-        // The period and geos of the report, unless the budget has its own.
-        options.scope.geos = options.scope.geos.or(scope.geos);
+        // The pages name only the geos of the report.
+        if options.scope.geos.is_some() && options.scope.geos != scope.geos {
+            return Err(Error::invalid("give the geos of the budget as `geos` of the report"));
+        }
+        options.scope.geos = scope.geos;
+        // The period of the report, unless the budget has its own.
         options.scope.start = options.scope.start.or(scope.start);
         options.scope.end = options.scope.end.or(scope.end);
         let falls = options.max_decrease.iter().flatten();
