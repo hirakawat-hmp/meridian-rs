@@ -112,7 +112,7 @@ fn write(
     let text = data.to_string().replace('<', "\\u003c");
     let time: String = store.db.query_row("SELECT strftime('%Y%m%dT%H%M%SZ', 'now')", [], |r| r.get(0))?;
     // Two reports of the same second need two names.
-    let path = store.home.join(format!("reports/{id}-{time}-{}.html", &new_id()[..4]));
+    let path = store.home.join("reports").join(format!("{id}-{time}-{}.html", &new_id()[..4]));
     fs::write(&path, [HEAD, before, &text, after].concat())?;
     if is_own {
         return Ok(json!({ "path": path }));
