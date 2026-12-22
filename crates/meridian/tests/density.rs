@@ -104,7 +104,7 @@ fn density_and_gradient_match_meridian() {
 /// Covers the map to the unbounded space, which the reference does not.
 #[test]
 fn unbounded_gradient_matches_finite_differences() {
-    for name in ["national", "geo_options", "organic", "organic_frequency"] {
+    for name in ["national", "geo", "geo_normal_effects", "geo_options", "organic", "organic_frequency"] {
         let model = case(name);
         let q: Vec<f64> = (0..model.dim()).map(|i| (i as f64 * 0.7).sin() * 0.5).collect();
         let mut grad = vec![0.0; q.len()];

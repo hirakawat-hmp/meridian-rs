@@ -8,6 +8,9 @@ use nuts_rs::rand::{SeedableRng, rngs::StdRng};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+mod coordinates;
+use coordinates::Coordinates;
+
 use crate::Result;
 use crate::data::{InputData, Media, Series, mean};
 use crate::prior::Prior;
@@ -191,6 +194,7 @@ pub struct Model {
     free: Vec<usize>,
     /// Block `i` is at `offsets[i]..offsets[i + 1]`.
     offsets: [usize; PARAMETERS.len() + 1],
+    coordinates: Coordinates,
 }
 
 impl Model {
@@ -333,7 +337,7 @@ impl Model {
         }
         let free = (0..priors.len()).filter(|&i| !matches!(priors[i], Prior::Fixed(_))).collect();
 
-        Ok(Model {
+        let mut model = Model {
             data: data.clone(),
             n_geos,
             n_times,
@@ -357,7 +361,10 @@ impl Model {
             has_custom_roi_prior: spec.priors.roi_m.iter().flatten().any(|p| *p != DEFAULT_ROI),
             free,
             offsets,
-        })
+            coordinates: Coordinates::default(),
+        };
+        model.coordinates = Coordinates::new(&model);
+        Ok(model)
     }
 
     /// Number of sampled parameters.
@@ -390,6 +397,13 @@ impl Model {
 
     /// Maps the sampler's unbounded vector to a full parameter vector.
     pub fn constrain(&self, q: &[f64]) -> Vec<f64> {
+        let mut theta = self.coordinates(q);
+        self.to_parameters(&mut theta);
+        theta
+    }
+
+    /// `q` within the support of each prior, with the fixed parameters.
+    fn coordinates(&self, q: &[f64]) -> Vec<f64> {
         let mut theta: Vec<f64> =
             self.priors.iter().map(|p| if let Prior::Fixed(v) = p { *v } else { 0.0 }).collect();
         for (&i, &q) in self.free.iter().zip(q) {
@@ -408,9 +422,11 @@ impl Model {
     /// Log posterior density of the unbounded vector `q`, up to a constant.
     /// Overwrites `grad` with the gradient.
     pub fn log_density(&self, q: &[f64], grad: &mut [f64]) -> f64 {
-        let theta = self.constrain(q);
+        let mut theta = self.coordinates(q);
+        let (channels, expected) = self.to_parameters(&mut theta);
         let mut d_theta = vec![0.0; theta.len()];
-        let mut lp = self.log_posterior(&theta, &mut d_theta);
+        let mut lp = self.posterior(&theta, &channels, expected, &mut d_theta, true);
+        lp += self.controls_back(&theta, &mut d_theta);
         for ((&i, &q), g) in self.free.iter().zip(q).zip(grad) {
             let (_, dx, ln_dx, d_ln_dx) = self.priors[i].constrain(q);
             lp += ln_dx;
@@ -423,19 +439,20 @@ impl Model {
     /// Overwrites `grad` with the gradient, which is only meaningful for
     /// parameters that are not fixed.
     pub fn log_posterior(&self, theta: &[f64], grad: &mut [f64]) -> f64 {
-        let (n_geos, n_times) = (self.n_geos, self.n_times);
-        let mut lp = 0.0;
-        for ((g, prior), x) in grad.iter_mut().zip(&self.priors).zip(theta) {
-            let (l, d) = prior.log_density(*x);
-            lp += l;
-            *g = d;
-        }
+        let channels = self.channels(theta);
+        let expected = self.expected(theta, &channels);
+        self.posterior(theta, &channels, expected, grad, false)
+    }
 
-        // Forward pass: the expected KPI.
+    fn channels(&self, theta: &[f64]) -> Vec<ChannelPass> {
+        (0..self.media.len()).map(|m| self.channel_forward(m, theta)).collect()
+    }
+
+    /// The scaled KPI, `[geo][time]`.
+    fn expected(&self, theta: &[f64], channels: &[ChannelPass]) -> Vec<f64> {
+        let n_times = self.n_times;
         let mut expected = self.expected_without_media(theta);
-        let channels: Vec<ChannelPass> =
-            (0..self.media.len()).map(|m| self.channel_forward(m, theta)).collect();
-        for c in &channels {
+        for c in channels {
             for (g, beta) in c.beta.iter().enumerate() {
                 add_scaled(
                     &mut expected[g * n_times..][..n_times],
@@ -443,6 +460,26 @@ impl Model {
                     &c.transformed.output[g * n_times..],
                 );
             }
+        }
+        expected
+    }
+
+    /// The log posterior given the forward pass. With `levels`, the gradient is in the
+    /// coordinates of the intercepts and geo effects.
+    fn posterior(
+        &self,
+        theta: &[f64],
+        channels: &[ChannelPass],
+        expected: Vec<f64>,
+        grad: &mut [f64],
+        levels: bool,
+    ) -> f64 {
+        let (n_geos, n_times) = (self.n_geos, self.n_times);
+        let mut lp = 0.0;
+        for ((g, prior), x) in grad.iter_mut().zip(&self.priors).zip(theta) {
+            let (l, d) = prior.log_density(*x);
+            lp += l;
+            *g = d;
         }
 
         // Likelihood. `d` is its derivative in the expected KPI.
@@ -471,6 +508,9 @@ impl Model {
             grad[self.offsets[KNOTS] + k.left] += k.left_weight * d;
             grad[self.offsets[KNOTS] + k.right] += (1.0 - k.left_weight) * d;
         }
+        if levels {
+            self.levels_back(&mut d, grad);
+        }
         for (c, control) in self.controls.iter().enumerate() {
             for g in 0..n_geos {
                 let dev = self.offsets[GAMMA_DEV] + c * n_geos + g;
@@ -489,13 +529,8 @@ impl Model {
     /// The scaled KPI from the intercepts and controls alone, `[geo][time]`.
     pub(crate) fn expected_without_media(&self, theta: &[f64]) -> Vec<f64> {
         let (n_geos, n_times) = (self.n_geos, self.n_times);
-        let knot_values = &theta[self.block(KNOTS)];
         let tau = &theta[self.block(TAU)];
-        let mu: Vec<f64> = self
-            .knots
-            .iter()
-            .map(|k| k.left_weight * knot_values[k.left] + (1.0 - k.left_weight) * knot_values[k.right])
-            .collect();
+        let mu = self.intercepts(&theta[self.block(KNOTS)]);
         let mut expected = Vec::with_capacity(n_geos * n_times);
         for g in 0..n_geos {
             let tau_g = self.tau_index(g).map_or(0.0, |i| tau[i]);
@@ -509,6 +544,14 @@ impl Model {
             }
         }
         expected
+    }
+
+    /// Of each time period.
+    fn intercepts(&self, knot_values: &[f64]) -> Vec<f64> {
+        self.knots
+            .iter()
+            .map(|k| k.left_weight * knot_values[k.left] + (1.0 - k.left_weight) * knot_values[k.right])
+            .collect()
     }
 
     fn tau_index(&self, geo: usize) -> Option<usize> {
