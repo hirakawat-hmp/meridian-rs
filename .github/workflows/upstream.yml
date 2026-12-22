@@ -1,0 +1,22 @@
+name: 本家の更新を確認
+
+on:
+  schedule:
+    - cron: "17 0 * * *" # 9:17 in Japan
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency: upstream
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 .github/upstream.py
+        env:
+          GH_TOKEN: ${{ github.token }}
