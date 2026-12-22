@@ -1,6 +1,7 @@
 //! What a fitted model says about each channel: incremental outcome, ROI, response
 //! curves and the baseline. A mediator model turns this into a full-funnel analysis.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use serde::Serialize;
@@ -529,10 +530,16 @@ impl<'a> Analyzer<'a> {
             return Err("frequencies must be greater than 0".into());
         }
         let channels: Vec<usize> = with_frequency.map(|(m, _)| m).collect();
-        // [draw], each the paths of the paid channels.
-        let paths = self.per_draw(|i| self.paid_paths(i, &weights));
+        if channels.is_empty() {
+            return Ok(vec![]);
+        }
+        // [draw], each the paths of `channels` alone. Those of all channels fill gigabytes.
+        let paths = self.per_draw(|i| {
+            let all = self.paid_paths(i, &weights).into_iter().enumerate();
+            all.filter(|(m, _)| channels.contains(m)).collect::<HashMap<_, _>>()
+        });
         let roi = |m: usize, scenario: Scenario, less: Scenario, spend: f64| {
-            let draw = |p: &Vec<Paths>| (p[m].outcome(scenario) - p[m].outcome(less)) / spend;
+            let draw = |p: &HashMap<usize, Paths>| (p[&m].outcome(scenario) - p[&m].outcome(less)) / spend;
             Stat::new(paths.iter().map(draw).collect(), scope.confidence_level)
         };
         let nothing = Scenario { multiplier: 0.0, frequency: None };

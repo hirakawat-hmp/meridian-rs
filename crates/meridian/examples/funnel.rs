@@ -24,7 +24,7 @@ fn main() -> meridian::Result<()> {
     spec.population_scaled_controls = vec!["GenericGQV_control".into()];
     let stage_2 = Model::new(&sample_data::load_funnel(2), &spec)?;
 
-    let settings = SampleSettings { n_tune: 2000, n_keep: 500, ..Default::default() };
+    let settings = SampleSettings { target_accept: 0.95, ..Default::default() };
     let draws_1 = sample_posterior(&stage_1, &settings)?;
     let draws_2 = sample_posterior(&stage_2, &settings)?;
     for (stage, draws) in [(1, &draws_1), (2, &draws_2)] {

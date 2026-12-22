@@ -25,7 +25,7 @@ pub struct SampleSettings {
 impl Default for SampleSettings {
     fn default() -> Self {
         // Meridian's own target acceptance probability.
-        SampleSettings { n_chains: 4, n_tune: 1000, n_keep: 1000, target_accept: 0.85, seed: 0 }
+        SampleSettings { n_chains: 4, n_tune: 1000, n_keep: 4000, target_accept: 0.85, seed: 0 }
     }
 }
 

@@ -26,7 +26,7 @@ print(draws.stderr, end="")
 
 mmm = model.Meridian(input_data=density.load_data(geo=kind == "geo"), model_spec=spec.ModelSpec())
 start = time.time()
-mmm.sample_posterior(n_chains=4, n_adapt=1000, n_burnin=500, n_keep=1000, seed=1)
+mmm.sample_posterior(n_chains=4, n_adapt=1000, n_burnin=500, n_keep=4000, seed=1)
 print(f"seconds: Rust {rust_seconds:.1f}, Meridian {time.time() - start:.1f}")
 posterior = mmm.inference_data.posterior
 print("Meridian divergences:", int(mmm.inference_data.sample_stats.diverging.sum()))
@@ -34,7 +34,7 @@ print("Meridian divergences:", int(mmm.inference_data.sample_stats.diverging.sum
 print(f"{'':12}{'Rust mean [90% interval]':>30}{'Meridian mean [90% interval]':>32}{'z':>7}{'R-hat':>14}{'ESS':>12}")
 for name in PARAMETERS:
   ours = rust[name]
-  theirs = np.asarray(posterior[name]).reshape(4, 1000, -1)
+  theirs = np.asarray(posterior[name]).reshape(4, 4000, -1)
   for i in range(ours.shape[-1]):
     row, stats = "", []
     for x in (ours[..., i], theirs[..., i]):

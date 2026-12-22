@@ -87,8 +87,10 @@ anything else.
 
 ### 5. Fit the Model
 
-*   Propose the default sampling: 4 chains, 1,000 draws to tune and 1,000 to
+*   Propose the default sampling: 4 chains, 1,000 draws to tune and 4,000 to
     keep. Fewer draws only serve to try things out.
+*   For a full-funnel model, or one with search query volume (GQV) as a control,
+    propose `target_accept` 0.95. Their chains get stuck more easily.
 *   Call `fit_model` with a name that tells this run from others. Agreement in
     step 4 covers this call.
 *   Call `get_run` until the status is no longer `starting` or `running`. Each

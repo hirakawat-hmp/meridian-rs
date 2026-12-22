@@ -37,7 +37,7 @@ If the documentation recommends one of these, say that it is not available here.
 ## Names and Defaults
 
 *   `n_adapt` and `n_burnin` are one number here, `n_tune`. Defaults: 4 chains,
-    1,000 draws to tune, 1,000 to keep.
+    1,000 draws to tune, 4,000 to keep.
 *   Channels with reach and frequency share the prior fields of the others: what
     is `roi_rf` in Python is in `roi_m` here, and `alpha_orf` is in `alpha_om`.
 *   Severities of the EDA are `fail` and `review` (ERROR and ATTENTION in
