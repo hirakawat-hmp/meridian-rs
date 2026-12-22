@@ -3,9 +3,9 @@
 DATA is `meridian/data/simulated_data/csv` of google/meridian. Each run fits with every
 build of `examples/benchmark.rs`, then with Meridian, each in a process of its own:
   cargo build --release --example benchmark
-  uv run --python 3.12 --with google-meridian==2.3.0 benchmark.py run DATA CASE SEED OUT.json LABEL=BINARY...
+  uv run --python 3.12 --with google-meridian==2.3.0 benchmark.py run DATA CASE SEED KEEP OUT.json LABEL=BINARY...
   python3 benchmark.py summary OUT.json...
-The cases are the keys of `CASES`.
+The cases are the keys of `CASES`, and KEEP is the number of draws to keep per chain.
 """
 
 import json
@@ -18,6 +18,11 @@ import tempfile
 import time
 
 MERIDIAN = "本家"
+CHAINS, WARM_UP = 4, 1000
+TARGET_ACCEPT = 0.85  # The default of both.
+# For models whose posterior is harder to explore.
+HARD_TARGET_ACCEPT = 0.95
+HARD_CASES = ["geo-gqv", "full-funnel"]
 
 
 def media(name, frequency=False):
@@ -119,12 +124,14 @@ def load_meridian(csv, c):
 
 def fit_meridian(task_path, out_path):
   """The counterpart of `examples/benchmark.rs`."""
+  import immutabledict
   import jax
   import numpy as np
   from meridian.model import model, spec
 
   with open(task_path) as f:
     task = json.load(f)
+  settings = task["settings"]
   # JAX traces and compiles nested functions, so the reported durations overlap.
   compiling = []
 
@@ -149,8 +156,12 @@ def fit_meridian(task_path, out_path):
   for mmm in models:
     compiling.clear()
     start = time.perf_counter()
-    # As many warm-up draws as the Rust model, which adapts during all of them.
-    mmm.sample_posterior(n_chains=4, n_adapt=1000, n_burnin=0, n_keep=1000, seed=task["seed"])
+    # The Rust model adapts during all warm-up draws, so there is no burn-in here either.
+    mmm.sample_posterior(
+        n_chains=settings["n_chains"], n_adapt=settings["n_tune"], n_burnin=0, n_keep=settings["n_keep"],
+        seed=settings["seed"],
+        # JAX needs something hashable.
+        dual_averaging_kwargs=immutabledict.immutabledict(target_accept_prob=settings["target_accept"]))
     seconds = time.perf_counter() - start
     compile_seconds, done = 0.0, start
     for a, b in sorted(compiling):
@@ -168,7 +179,7 @@ def fit_meridian(task_path, out_path):
         *((f"{p}_m", f"{p}_rf") for p in ["roi", "alpha", "ec", "slope", "eta"]),
         *((f"{p}_om", None) for p in ["contribution", "alpha", "ec", "slope", "eta"]),
         *((p, None) for p in ["gamma_c", "xi_c", "sigma", "knot_values"])]:
-      parts = [np.asarray(posterior[p]).reshape(4, 1000, -1) for p in [name, rf] if p in posterior]
+      parts = [np.asarray(posterior[p]).reshape(settings["n_chains"], settings["n_keep"], -1) for p in [name, rf] if p in posterior]
       if parts:
         stage["draws"][name] = np.concatenate(parts, axis=-1).tolist()
     if mmm.n_geos > 1:
@@ -221,18 +232,22 @@ def cpu():
     return platform.processor() or platform.machine()
 
 
-def run(data, case, seed, path, *builds):
+def run(data, case, seed, keep, path, *builds):
   from importlib import metadata
 
   _, csv, models, _ = CASES[case]
   commands = dict(build.rsplit("=", 1) for build in builds)
   commands = {label: [binary] for label, binary in commands.items()}
   commands[MERIDIAN] = [sys.executable, "-W", "ignore", __file__, "meridian"]
+  settings = {
+      "n_chains": CHAINS, "n_tune": WARM_UP, "n_keep": int(keep), "seed": int(seed),
+      "target_accept": HARD_TARGET_ACCEPT if case in HARD_CASES else TARGET_ACCEPT,
+  }
   fits = {}
   with tempfile.TemporaryDirectory() as tmp:
     task, out = os.path.join(tmp, "task.json"), os.path.join(tmp, "out.json")
     with open(task, "w") as f:
-      json.dump({"csv": str(pathlib.Path(data, csv).resolve()), "seed": int(seed), "models": models}, f)
+      json.dump({"csv": str(pathlib.Path(data, csv).resolve()), "settings": settings, "models": models}, f)
     for label, command in commands.items():
       subprocess.run([*command, task, out], check=True)
       with open(out) as f:
@@ -243,7 +258,7 @@ def run(data, case, seed, path, *builds):
     if names[label] != names[MERIDIAN]:
       sys.exit(f"{label} and Meridian have different parameters: {set(names[label]) ^ set(names[MERIDIAN])}")
   result = {
-      "case": case, "seed": int(seed), "cpu": cpu(), "threads": os.cpu_count(), "fits": fits,
+      "case": case, "seed": int(seed), "settings": settings, "cpu": cpu(), "threads": os.cpu_count(), "fits": fits,
       "n_parameters": len(names[MERIDIAN]),
       "versions": {name: metadata.version(name) for name in ["google-meridian", "jax"]},
   }
@@ -307,7 +322,9 @@ def summary(paths):
 
   print("\n### 条件\n")
   print("- データは本家のリポジトリのサンプル(`meridian/data/simulated_data/csv`)")
-  print("- どちらも4チェーン、ウォームアップ1,000回、保存1,000回、倍精度。モデル設定は、書いてあるもの以外は既定")
+  keeps = " / ".join(sorted({f"{r['settings']['n_keep']:,}" for runs in cases.values() for r in runs}))
+  print(f"- どちらも{CHAINS}チェーン、1チェーンあたりウォームアップ{WARM_UP:,}回、保存{keeps}回、倍精度。モデル設定は、書いてあるもの以外は既定")
+  print("- 受理率の目標はデータごとに書いた。どちらも同じ値")
   print(f"- 本家は google-meridian {versions['google-meridian']}、JAX {versions['jax']}")
   print("- 本家もCPUで動かした。GPUで動かした本家とは比べていない")
   print("- 時間は学習だけ。データの読み込みとモデルの準備は含まない")
@@ -319,13 +336,14 @@ def summary(paths):
 
 def details(case, runs):
   name, csv, _, note = CASES[case]
+  settings = runs[0]["settings"]
   labels = list(runs[0]["fits"])
   fits = {label: [r["fits"][label] for r in runs] for label in labels}
 
   def row(title, value, digits=1):
     return [title, *(spread([value(f) for f in fits[k]], digits) for k in labels)]
 
-  print(f"\n### {name}\n\n`{csv}`。{note}\n")
+  print(f"\n### {name}\n\n`{csv}`。受理率の目標は{settings['target_accept']}。{note}\n")
   print(table(["", *labels], [
       row("学習の時間 秒", lambda f: f["seconds"]),
       row("うちコンパイル 秒", lambda f: f["compile_seconds"]),
@@ -334,7 +352,7 @@ def details(case, runs):
       row("最小ESS/秒(コンパイルを除く)", lambda f: f["min_ess"] / sampling_seconds(f), 2),
       row("ROIだけの最小ESS", lambda f: min(r["ess"] for r in f["roi"].values()), 0),
       row("最大R-hat", lambda f: f["max_rhat"], 3),
-      row(f"発散({4000 * len(fits[MERIDIAN][0]['stage_seconds']):,}回中)", lambda f: f["divergences"], 0),
+      row(f"発散({CHAINS * settings['n_keep'] * len(fits[MERIDIAN][0]['stage_seconds']):,}回中)", lambda f: f["divergences"], 0),
       row("学習前のメモリ MB", lambda f: f["loaded_mb"], 0),
       row("最大メモリ MB", lambda f: f["peak_mb"], 0),
   ]))

@@ -13,7 +13,7 @@ use serde_json::json;
 #[derive(Deserialize)]
 struct Task {
     csv: String,
-    seed: u64,
+    settings: SampleSettings,
     models: Vec<Stage>,
 }
 
@@ -41,11 +41,10 @@ fn main() -> meridian::Result<()> {
         .collect::<meridian::Result<Vec<_>>>()?;
     let loaded = memory("VmRSS");
 
-    let settings = SampleSettings { seed: task.seed, ..Default::default() };
     let mut fits = vec![];
     for model in &models {
         let start = Instant::now();
-        let chains = sample_posterior(model, &settings)?;
+        let chains = sample_posterior(model, &task.settings)?;
         fits.push((start.elapsed().as_secs_f64(), chains));
     }
     let peak = memory("VmHWM");

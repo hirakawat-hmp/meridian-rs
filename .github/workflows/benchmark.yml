@@ -11,6 +11,9 @@ on:
       seeds:
         description: 乱数の種。データと種の組ごとに別のランナーで学習する
         default: "[1, 2, 3]"
+      keep:
+        description: 1チェーンあたりの保存回数。チェーンは4本
+        default: "4000"
   # A quick run, to notice when the comparison itself breaks.
   pull_request:
     paths:
@@ -35,6 +38,7 @@ jobs:
       REFS: ${{ inputs.refs }}
       CASE: ${{ matrix.case }}
       SEED: ${{ matrix.seed }}
+      KEEP: ${{ inputs.keep || '4000' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -67,7 +71,7 @@ jobs:
         run: |
           mapfile -t builds < "$RUNNER_TEMP/builds"
           python crates/meridian/reference/benchmark.py run upstream/meridian/data/simulated_data/csv \
-            "$CASE" "$SEED" "$RUNNER_TEMP/$CASE-$SEED.json" "${builds[@]}"
+            "$CASE" "$SEED" "$KEEP" "$RUNNER_TEMP/$CASE-$SEED.json" "${builds[@]}"
       - uses: actions/upload-artifact@v7
         with:
           name: fit-${{ matrix.case }}-${{ matrix.seed }}
