@@ -553,6 +553,7 @@ fn reports_on_awkward_data() {
             let spend = &server.ok("get_results", args)["paid"][0]["spend"];
             assert!(spend.as_f64() < channels["paid"][0]["spend"].as_f64(), "{spend}");
             let budget = server.ok("optimize_budget", json!({ "model_id": model_id, "geos": ["g0"] }));
+            assert!(budget["frequency"][3].is_null(), "{budget}");
             // The optimizer rounds spend.
             let before = &budget["before"][0]["spend"];
             assert!((before.as_f64().unwrap() / spend.as_f64().unwrap() - 1.0).abs() < 0.01, "{before}");
