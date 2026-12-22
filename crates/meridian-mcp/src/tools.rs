@@ -49,7 +49,7 @@ const OVER_HTTP: &str = "
 This server is reached over HTTP and may run on another computer. It reads only its own inbox, so no path of \
 the user's computer works. For a new or reshaped CSV, call open_dashboard and ask the user to drop the file on a \
 page of the dashboard; find_csv then lists it. open_dashboard, create_report and create_eda_report return URLs: \
-give them to the user. If the browser asks to sign in, any user name works, and the password is the token of \
+give them to the user. template_path cannot be used. If the browser asks to sign in, any user name works, and the password is the token of \
 the server.";
 
 #[derive(Clone)]

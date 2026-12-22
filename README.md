@@ -89,7 +89,7 @@ claude mcp add --transport http meridian http://localhost:47800/mcp --header "Au
 - 読めるCSVは `inbox` にあるものだけ。管理画面のプロジェクトのページから置く
 - データはボリューム(`/data`)に残る。コンテナを止めると、学習も止まる
 - 別のポートやホスト名で使うときは、`-e MERIDIAN_URL=https://meridian.example.com` のように、ブラウザから見えるURLを渡す。レポートなどのURLがこれになり、このホストへの接続も受け付ける
-- 通信は暗号化しない。ほかのPCから使うときは、HTTPSのプロキシを前に置く
+- 通信は暗号化しない。ほかのPCから使うときは、HTTPSのプロキシを前に置く。プロキシは元のHostをそのまま渡す(nginxなら `proxy_set_header Host $host;`、標準以外のポートなら `$http_host`)
 - Dockerを使わずに `meridian-mcp serve` でも動く。待ち受けは `127.0.0.1:47800` で、`serve <IP>:<ポート>` で変えられる。`127.0.0.1` 以外では `MERIDIAN_TOKEN` が必須
 
 ## 開発
