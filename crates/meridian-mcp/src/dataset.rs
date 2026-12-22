@@ -83,9 +83,7 @@ pub fn find(store: &Store) -> Result<Value> {
     let mut files: Vec<_> = files.into_iter().collect();
     files.sort_by_key(|(_, (modified, _))| std::cmp::Reverse(*modified));
     let file = |(path, (modified, size)): (PathBuf, (u64, u64))| -> Result<Value> {
-        let sql = "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', ?1, 'unixepoch')";
-        let modified_at: String = store.db.query_row(sql, [modified as i64], |r| r.get(0))?;
-        Ok(json!({ "path": path, "size": size, "modified_at": modified_at }))
+        Ok(json!({ "path": path, "size": size, "modified_at": store.time(modified)? }))
     };
     let files = files.into_iter().take(MAX_FILES).map(file).collect::<Result<Vec<_>>>()?;
     Ok(json!({ "files": files }))

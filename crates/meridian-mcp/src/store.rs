@@ -153,10 +153,38 @@ impl Store {
         Ok(())
     }
 
+    /// Reports are files alone: `<model_id>-<time>.html`.
+    fn reports(&self, project_id: Option<&str>) -> Result<Vec<Value>> {
+        let models = self.list(Kind::Models, project_id)?;
+        let mut out = vec![];
+        for entry in fs::read_dir(self.home.join("reports"))? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let model = models.iter().find(|m| m["id"].as_str().is_some_and(|id| name.starts_with(id)));
+            let Some(model) = model else { continue };
+            let modified = entry.metadata()?.modified()?.duration_since(std::time::UNIX_EPOCH);
+            out.push(json!({
+                "path": entry.path(),
+                "model_id": model["id"],
+                "name": model["name"],
+                "created_at": self.time(modified.unwrap_or_default().as_secs())?,
+            }));
+        }
+        out.sort_by_key(|r| std::cmp::Reverse(r["created_at"].to_string()));
+        Ok(out)
+    }
+
+    /// In the format of the `*_at` columns.
+    pub fn time(&self, seconds: u64) -> Result<String> {
+        let sql = "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', ?1, 'unixepoch')";
+        Ok(self.db.query_row(sql, [seconds as i64], |r| r.get(0))?)
+    }
+
     /// Everything of a kind, newest first.
     pub fn list(&self, kind: Kind, project_id: Option<&str>) -> Result<Vec<Value>> {
         let of_project = "(?1 IS NULL OR d.project_id = ?1)";
         let sql = match kind {
+            Kind::Reports => return self.reports(project_id),
             Kind::Projects => "SELECT id, name, created_at FROM projects WHERE ?1 IS NULL OR id = ?1
                  ORDER BY created_at DESC"
                 .to_string(),
@@ -199,6 +227,7 @@ pub enum Kind {
     Datasets,
     Runs,
     Models,
+    Reports,
 }
 
 pub fn new_id() -> String {

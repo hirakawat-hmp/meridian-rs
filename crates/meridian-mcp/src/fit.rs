@@ -304,7 +304,7 @@ impl Fitted {
     pub fn stages(&self) -> Result<Vec<(&str, Analyzer<'_>)>> {
         let mut out = vec![("kpi", Analyzer::new(&self.model, &self.chains)?)];
         if let Some((name, model, chains)) = &self.mediator {
-            out.push((name, Analyzer::new(model, chains)?));
+            out.push((name.as_str(), Analyzer::new(model, chains)?));
         }
         Ok(out)
     }

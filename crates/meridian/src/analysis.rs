@@ -151,6 +151,8 @@ pub struct FrequencyCurve {
     pub channel: String,
     /// Frequency and ROI.
     pub points: Vec<(f64, Stat)>,
+    /// The past average per person reached.
+    pub current: f64,
     /// The frequency with the highest mean ROI.
     pub optimal: f64,
     pub at_optimal: PaidMetrics,
@@ -443,7 +445,8 @@ impl<'a> Analyzer<'a> {
     /// grid goes from 1 to the highest frequency in the data in steps of 0.1.
     pub fn frequency_curves(&self, scope: &Scope, grid: Option<&[f64]>) -> Result<Vec<FrequencyCurve>> {
         let weights = self.weights(scope)?;
-        let spend = self.spend(&self.selected(scope)?);
+        let selected = self.selected(scope)?;
+        let spend = self.spend(&selected);
         let with_frequency = (0..spend.len()).filter_map(|m| Some((m, self.model.frequency(m)?)));
         let highest = with_frequency.clone().flat_map(|(_, f)| f).fold(0.0, |a: f64, f| a.max(*f));
         let grid = match grid {
@@ -478,9 +481,19 @@ impl<'a> Analyzer<'a> {
                 multiplier: 1.0 + MARGINAL_INCREASE,
                 frequency: Some(optimal * (1.0 + MARGINAL_INCREASE)),
             };
+            let c = &self.model.data.channels[m];
+            let earlier = self.model.n_media_times - self.model.n_times;
+            // Reach and impressions on the dates in scope.
+            let (mut reach, mut impressions) = (0.0, 0.0);
+            for (i, _) in selected.iter().enumerate().filter(|(_, s)| **s) {
+                let i = i + (i / self.model.n_times + 1) * earlier;
+                reach += c.media[i];
+                impressions += c.media[i] * c.frequency.as_ref().map_or(1.0, |f| f[i]);
+            }
             FrequencyCurve {
-                channel: self.model.data.channels[m].name.clone(),
+                channel: c.name.clone(),
                 points,
+                current: impressions / reach,
                 optimal,
                 at_optimal: metrics[m].clone(),
                 mroi_by_frequency: roi(m, more, at(optimal), spend[m] * MARGINAL_INCREASE),

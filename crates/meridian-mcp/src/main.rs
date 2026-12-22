@@ -4,6 +4,7 @@
 mod dataset;
 mod error;
 mod fit;
+mod report;
 mod store;
 mod tools;
 

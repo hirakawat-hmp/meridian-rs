@@ -134,7 +134,7 @@ fn a_funnel_from_file_to_budget() {
     let home = new_home("funnel");
     let mut server = Server::start(&home);
     let tools = server.request("tools/list", json!({}));
-    assert_eq!(tools["tools"].as_array().unwrap().len(), 10);
+    assert_eq!(tools["tools"].as_array().unwrap().len(), 11);
 
     let files = server.ok("find_csv", json!({}));
     let funnel = |f: &&Value| f["path"].as_str().unwrap().ends_with("geo_full_funnel_data.csv");
@@ -185,12 +185,36 @@ fn a_funnel_from_file_to_budget() {
     let both = json!({ "model_id": model_id, "budget": 1, "target_roi": 1 });
     assert_eq!(server.error("optimize_budget", both)["error"], "invalid_input");
 
+    let unknown = json!({ "model_id": model_id, "target_ROI": 1 });
+    assert_eq!(server.error("optimize_budget", unknown)["error"], Value::Null);
+
+    // Every number in a report is that of the tools.
+    let args = json!({ "model_id": model_id, "optimize": { "bounds": bounds } });
+    let path = server.ok("create_report", args)["path"].as_str().unwrap().to_string();
+    let html = std::fs::read_to_string(&path).unwrap();
+    let start = html.find("id=\"meridian-data\">").unwrap() + "id=\"meridian-data\">".len();
+    let embedded = &html[start..start + html[start..].find("</script>").unwrap()];
+    assert!(!embedded.contains('<'));
+    let data: Value = serde_json::from_str(embedded).unwrap();
+    let channels = server.ok("get_results", json!({ "model_id": model_id, "kind": "channels" }));
+    assert_eq!((&data["channels"], &data["optimization"]), (&channels, &budget));
+    let template = home.join("inbox/own.html");
+    std::fs::write(&template, "<title>x</title>").unwrap();
+    let args = json!({ "model_id": model_id, "template_path": template });
+    assert_eq!(server.error("create_report", args.clone())["error"], "invalid_input");
+    std::fs::write(&template, "<p>{{MERIDIAN_DATA}}</p>").unwrap();
+    let own = server.ok("create_report", args)["path"].as_str().unwrap().to_string();
+    let own = std::fs::read_to_string(own).unwrap();
+    assert!(own.starts_with("<!doctype html>") && own.contains("default-src 'none'"));
+    let reports = server.ok("list_items", json!({ "kind": "reports" }));
+    assert_eq!(reports["items"].as_array().unwrap().len(), 2);
+
     let models = server.ok("list_items", json!({ "kind": "models" }));
     assert_eq!(&models["items"][0]["id"], model_id);
     let db = rusqlite::Connection::open(home.join("meridian.db")).unwrap();
     let count = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
     assert_eq!(count("SELECT count(*) FROM tool_calls WHERE error_kind = 'busy'"), 1);
-    assert_eq!(count("SELECT count(*) FROM tool_calls WHERE tool = 'optimize_budget'"), 2);
+    assert_eq!(count("SELECT count(*) FROM tool_calls WHERE tool = 'optimize_budget'"), 3);
 }
 
 #[test]

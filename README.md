@@ -11,11 +11,12 @@ cargo build --release
 claude mcp add meridian -e MERIDIAN_DATA_DIR=<CSVのあるフォルダ> -- "$PWD/target/release/meridian-mcp"
 ```
 
-- ツール: `find_csv`、`preview_file`、`register_dataset`、`run_eda`、`fit_model`、`get_run`、`cancel_run`、`get_results`、`optimize_budget`、`list_items`
+- ツール: `find_csv`、`preview_file`、`register_dataset`、`run_eda`、`fit_model`、`get_run`、`cancel_run`、`get_results`、`optimize_budget`、`create_report`、`list_items`
+- レポートは、ネットにつながらなくても開ける1つのHTML。`~/Meridian/reports/template.html` を写して直せば、見た目や構成を変えられる
 - 学習は別プロセスで動き、Claudeを閉じても続く。同時に走るのは1つだけ
 - 保存先は `~/Meridian`(`MERIDIAN_HOME` で変更可)。一覧は `meridian.db`(SQLite)、登録したCSVの写しと学習済みモデルはファイル
 - 読めるCSVは、開いているプロジェクト、`MERIDIAN_DATA_DIR`、`~/Meridian/inbox`、ダウンロードフォルダの `meridian-*` だけ
-- 未対応: HTMLレポート、管理画面。Windowsでは未確認
+- 未対応: 管理画面。Windowsでは未確認
 
 ## 学習エンジン(段階2: フルファネルまで)
 
