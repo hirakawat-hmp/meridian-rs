@@ -15,11 +15,15 @@ use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Router, serve};
+use meridian::analysis::{Scope, SpendGrid};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::dataset::Dataset;
 use crate::error::{Error, Result};
-use crate::store::{Kind, Store, new_id};
+use crate::fit::Fitted;
+use crate::store::{Kind, Store, from_json, new_id};
+use crate::tools::{Optimize, Period, budget, shorten, to_json};
 use crate::{fit, process, tools};
 
 const PAGE: &str = include_str!("dashboard.html");
@@ -45,16 +49,36 @@ struct Instance {
 struct App {
     instance: Instance,
     last_request: Mutex<Instant>,
+    /// What the scenario planner used last, newest at the end.
+    grids: Mutex<Vec<Planned>>,
 }
 
+struct Planned {
+    model_id: String,
+    period: Period,
+    grid: SpendGrid,
+}
+
+/// Models with their periods to keep at hand.
+const MAX_GRIDS: usize = 4;
+/// Of the past spend. As in Meridian's response curves, up to twice.
+const MAX_MULTIPLIER: usize = 2;
+const STEPS: usize = 20;
+
 /// Opens the pages in the browser, after starting the process if there is none of this version.
-pub fn open(store: &Store, project_id: Option<&str>) -> Result<Value> {
-    let path = match project_id {
-        Some(id) => {
+pub fn open(store: &Store, project_id: Option<&str>, model_id: Option<&str>) -> Result<Value> {
+    let path = match (model_id, project_id) {
+        (Some(id), _) => {
+            let sql = "SELECT d.project_id FROM models m JOIN runs r ON r.id = m.run_id
+                       JOIN datasets d ON d.id = r.dataset_id WHERE m.id = ?1";
+            let project = store.find("model", sql, id, |r| r.get::<_, String>(0))?;
+            format!("/projects/{project}/models/{id}/scenario")
+        }
+        (None, Some(id)) => {
             store.find("project", "SELECT id FROM projects WHERE id = ?1", id, |r| r.get::<_, String>(0))?;
             format!("/projects/{id}")
         }
-        None => "/".into(),
+        (None, None) => "/".into(),
     };
     let ours = |i: &Instance| i.version == env!("CARGO_PKG_VERSION");
     let mut running = find(store);
@@ -150,7 +174,7 @@ pub async fn run() -> Result<()> {
         id: new_id(),
     };
     fs::write(store.home.join("ui.json"), serde_json::to_vec(&instance)?)?;
-    let app = Arc::new(App { instance, last_request: Mutex::new(Instant::now()) });
+    let app = Arc::new(App { instance, last_request: Mutex::new(Instant::now()), grids: Mutex::default() });
     tokio::spawn({
         let app = app.clone();
         async move {
@@ -164,12 +188,16 @@ pub async fn run() -> Result<()> {
     let routes = Router::new()
         .route("/", get(page))
         .route("/projects/{id}", get(page))
+        .route("/projects/{id}/models/{model_id}/scenario", get(page))
         .route("/projects/{id}/reports/{file}", get(report))
         .route("/api/instance", get(|State(app): State<Arc<App>>| async move { app.instance.id.clone() }))
         .route("/api/projects", get(|| async { answer(|s| Ok(json!(s.list(Kind::Projects, None)?))) }))
         .route("/api/projects/{id}", get(project))
         .route("/api/runs/{id}/cancel", post(cancel))
         .route("/api/inbox/{name}", post(upload).layer(DefaultBodyLimit::max(MAX_UPLOAD)))
+        .route("/api/models/{id}", get(model))
+        .route("/api/models/{id}/scenario", post(scenario))
+        .route("/api/models/{id}/optimize", post(recommend))
         .route("/api/stop", post(stop))
         .layer(from_fn_with_state(app.clone(), guard))
         .with_state(app);
@@ -203,7 +231,10 @@ fn is_ours(request: &Request, port: u16) -> bool {
 fn answer(work: impl FnOnce(&Store) -> Result<Value>) -> Response {
     let json = [(header::CONTENT_TYPE, "application/json")];
     match Store::open().and_then(|store| work(&store)) {
-        Ok(value) => (json, value.to_string()).into_response(),
+        Ok(mut value) => {
+            shorten(&mut value);
+            (json, value.to_string()).into_response()
+        }
         Err(e) => (status(&e), json, e.into_json().to_string()).into_response(),
     }
 }
@@ -287,6 +318,72 @@ async fn upload(Path(name): Path<String>, body: Bytes) -> Response {
         }
         unreachable!("some number is free")
     })
+}
+
+/// What the scenario planner shows of a model besides the numbers.
+async fn model(Path(id): Path<String>) -> Response {
+    answer(|store| {
+        let sql = "SELECT r.name, r.dataset_id, m.summary_json FROM models m JOIN runs r ON r.id = m.run_id
+                   WHERE m.id = ?1";
+        let read = |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?));
+        let (name, dataset_id, summary): (String, String, String) = store.find("model", sql, &id, read)?;
+        let data = Dataset::load(store, &dataset_id)?.data()?;
+        Ok(json!({
+            "name": name,
+            "summary": from_json::<Value>(&summary)?,
+            "dates": data.times,
+            "outcome": if data.revenue_per_kpi.is_some() { "revenue" } else { "kpi" },
+            "has_frequency": data.channels.iter().any(|c| c.frequency.is_some()),
+        }))
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Plan {
+    #[serde(default)]
+    period: Period,
+    /// By channel, of the past spend. Left out, all are 1.
+    multipliers: Option<Vec<f64>>,
+}
+
+/// The past and a plan. The first call for a model and period takes seconds, others none.
+async fn scenario(State(app): State<Arc<App>>, Path(id): Path<String>, body: Bytes) -> Response {
+    let work = |store: &Store| {
+        let plan: Plan = serde_json::from_slice(&body).map_err(|e| Error::invalid(e.to_string()))?;
+        // Others wait, as they would want the same one.
+        let mut grids = app.grids.lock().unwrap_or_else(|e| e.into_inner());
+        let planned = match grids.iter().position(|g| g.model_id == id && g.period == plan.period) {
+            Some(i) => grids.remove(i),
+            None => {
+                let multipliers: Vec<f64> =
+                    (0..=MAX_MULTIPLIER * STEPS).map(|i| i as f64 / STEPS as f64).collect();
+                let fitted = Fitted::load(store, &id)?;
+                let grid = fitted.analyzer()?.spend_grid(&Scope::from(plan.period.clone()), &multipliers)?;
+                Planned { model_id: id.clone(), period: plan.period, grid }
+            }
+        };
+        let past = vec![1.0; planned.grid.channels.len()];
+        let out = planned.grid.at(&past).and_then(|before| {
+            let after = planned.grid.at(plan.multipliers.as_ref().unwrap_or(&past))?;
+            Ok(json!({ "past": to_json(&before), "plan": to_json(&after) }))
+        });
+        if grids.len() == MAX_GRIDS {
+            grids.remove(0);
+        }
+        grids.push(planned);
+        Ok(out?)
+    };
+    tokio::task::block_in_place(|| answer(work))
+}
+
+/// The same as optimize_budget.
+async fn recommend(Path(id): Path<String>, body: Bytes) -> Response {
+    let work = |store: &Store| {
+        let args: Optimize = serde_json::from_slice(&body).map_err(|e| Error::invalid(e.to_string()))?;
+        budget(&Fitted::load(store, &id)?, args)
+    };
+    tokio::task::block_in_place(|| answer(work))
 }
 
 async fn stop() -> StatusCode {

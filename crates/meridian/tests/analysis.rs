@@ -105,6 +105,23 @@ fn check_analysis(name: &str, a: &Analyzer, scope: &Scope, expected: &Value) {
     let outcomes: Vec<f64> = points().flat_map(|p| [p.1.mean, p.1.ci_low, p.1.ci_high]).collect();
     check("curve outcome", &outcomes, &expected["curves"]["outcome"]);
 
+    // Any mix of spends: on the grid as in the metrics, and in between on the line.
+    let grid = a.spend_grid(scope, &[0.0, 0.5, 1.0, 1.7]).unwrap();
+    let mix: Vec<f64> = (0..n_paid).map(|m| [1.7, 0.5, 1.0][m % 3]).collect();
+    let scenarios: Vec<_> = mix.iter().map(|x| Scenario { multiplier: *x, frequency: None }).collect();
+    let exact = a.paid_metrics(scope, &scenarios).unwrap();
+    for (row, exact) in grid.at(&mix).unwrap().iter().zip(&exact) {
+        let numbers = |spend: f64, outcome: Stat, roi: Stat| {
+            [spend, outcome.mean, outcome.ci_low, outcome.ci_high, roi.mean, roi.ci_low, roi.ci_high]
+        };
+        let row = numbers(row.spend, row.incremental_outcome, row.roi);
+        let exact = numbers(exact.spend, exact.incremental_outcome, exact.roi);
+        assert!(row.iter().zip(exact).all(|(a, b)| (a / b - 1.0).abs() < 1e-9), "{row:?} {exact:?}");
+    }
+    let mean = |x: f64| grid.at(&vec![x; n_paid]).unwrap()[0].incremental_outcome.mean;
+    assert!((mean(0.25) / (mean(0.5) / 2.0) - 1.0).abs() < 1e-9);
+    assert!(grid.at(&vec![1.8; n_paid]).is_err());
+
     let target = |goal: &str| expected["targets"][goal].as_f64().unwrap();
     for (key, goal) in [
         ("fixed", Goal::FixedBudget(None)),

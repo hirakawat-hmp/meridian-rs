@@ -12,6 +12,8 @@
   .soft { color: var(--soft); } .scroll { overflow-x: auto; }
   #drop { border: 2px dashed var(--line); border-radius: 8px; padding: 1rem; margin-top: 2rem; }
   #drop.over { border-color: currentColor; }
+  .number { text-align: right; white-space: nowrap; } input[type=range] { width: 9rem; vertical-align: middle; }
+  form { display: flex; flex-wrap: wrap; gap: .8rem; align-items: end; } input[type=number] { width: 8rem; }
 </style>
 <nav><a href="/">プロジェクトの一覧</a></nav>
 <main></main>
@@ -79,12 +81,134 @@ async function showProject(id) {
       "まだありません。"),
     el("h2", {}, "学習"), table(["名前", "状態", "開始"], d.runs.map(r => [r.name, runState(r), when(r.created_at)]),
       "まだありません。Claudeに学習を頼んでください。"),
-    el("h2", {}, "モデル"), table(["名前", "確認", "作成"], d.models.map(m => [m.name, modelState(m), when(m.created_at)]), "まだありません。"),
+    el("h2", {}, "モデル"), table(["名前", "確認", "作成", ""], d.models.map(m => [m.name, modelState(m), when(m.created_at),
+      el("a", { href: `/projects/${id}/models/${m.id}/scenario` }, "シナリオを試す")]), "まだありません。"),
     el("h2", {}, "レポート"), table(["モデル", "作成"], d.reports.map(r => [
       el("a", { href: `/projects/${id}/reports/${encodeURIComponent(r.path.split(/[\\/]/).pop())}`, target: "_blank", rel: "noopener" }, r.name),
       when(r.created_at)]), "まだありません。Claudeにレポートの作成を頼んでください。"));
 }
 
+// The scenario planner. All conditions are in the address, so that a bookmark keeps them.
+const amount = x => x == null ? "–" : Math.round(x).toLocaleString("ja-JP");
+const ratio = x => x == null ? "–" : x.toFixed(2);
+const range = (s, f) => `${f(s.mean)}(${f(s.ci_low)}〜${f(s.ci_high)})`;
+const post = (path, body) => api(path, { method: "POST", body: JSON.stringify(body) });
+
+async function showScenario(projectId, id) {
+  const model = await api(`models/${id}`);
+  document.title = `${model.name} – シナリオ`;
+  const outcome = model.outcome === "revenue" ? "増える売上" : "増える成果";
+  const query = new URLSearchParams(location.search);
+  const state = { start: query.get("start"), end: query.get("end"),
+    m: query.get("m")?.split(",").map(Number) ?? null };
+  let rows = [], after = null, past;
+
+  const pick = (key, label, all) => {
+    const select = el("select", {}, ...all.map(d => el("option", {}, d)));
+    select.value = state[key] ?? all[key === "start" ? 0 : all.length - 1];
+    select.onchange = () => { state[key] = select.value; after = null; $("#advice").replaceChildren(); update(); };
+    return el("label", {}, label + " ", select);
+  };
+  const period = () => ({ start: state.start, end: state.end });
+  const failed = model.summary.warnings.some(w => w.status === "fail");
+  $("main").replaceChildren(
+    el("p", {}, el("a", { href: `/projects/${projectId}` }, "プロジェクトに戻る")),
+    el("h1", {}, `${model.name}のシナリオ`),
+    el("p", { id: "caution" }, failed ? "注意: このモデルには不合格の確認項目があります。以下の見込みは使わず、学習し直してください。" : ""),
+    el("p", { className: "soft" }, "広告費を過去の0〜2倍で動かすと、見込みが変わります。広告を出す地域と時期の割合、単価、頻度は過去のままとした計算です。括弧の中は90%の確率で入る範囲です。"),
+    el("form", {}, pick("start", "開始", model.dates), pick("end", "終了", model.dates)),
+    el("div", { id: "sliders" }, "計算しています…"), el("div", { id: "totals" }),
+    el("h2", {}, "おすすめの配分"), adviceForm(), el("div", { id: "advice", role: "status" }));
+
+  // Only the newest state counts, however fast the sliders move.
+  let busy = false, again = false;
+  async function update() {
+    if (busy) { again = true; return; }
+    busy = true;
+    await attempt(async () => {
+      const result = await post(`models/${id}/scenario`, { period: period(), multipliers: state.m });
+      past = result.past;
+      state.m ??= past.slice(0, -1).map(() => 1);
+      if (!rows.length) build();
+      const q = new URLSearchParams();
+      for (const key of ["start", "end"]) if (state[key]) q.set(key, state[key]);
+      if (state.m.some(m => m !== 1)) q.set("m", state.m.join(","));
+      history.replaceState(null, "", location.pathname + (q.size ? `?${q}` : ""));
+      result.plan.slice(0, -1).forEach((p, i) => rows[i](p, past[i]));
+      totals(result.plan.at(-1));
+    });
+    busy = false;
+    if (again) { again = false; update(); }
+  }
+  function build() {
+    const cells = past.slice(0, -1).map((p, i) => {
+      const slider = el("input", { type: "range", min: 0, max: 2, step: 0.05, value: state.m[i], ariaLabel: `${p.channel}の広告費(過去の何倍か)` });
+      const [times, spend, out, roi] = Array.from({ length: 4 }, () => el("span"));
+      slider.oninput = () => { state.m[i] = Number(slider.value); update(); };
+      rows.push(now => {
+        slider.value = state.m[i];
+        times.textContent = ` ${state.m[i].toFixed(2)}倍`;
+        spend.textContent = amount(now.spend);
+        out.textContent = range(now.incremental_outcome, amount);
+        roi.textContent = range(now.roi, ratio);
+      });
+      return [p.channel, el("span", {}, slider, times), spend, out, roi];
+    });
+    const reset = el("button", { type: "button" }, "過去と同じに戻す");
+    reset.onclick = () => { state.m = state.m.map(() => 1); update(); };
+    $("#sliders").replaceChildren(table(["チャネル", "過去の何倍か", "広告費", outcome, "ROI"], cells, ""), reset);
+  }
+  function totals(now) {
+    const line = (name, p) => [name, amount(p.spend), range(p.incremental_outcome, amount), range(p.roi, ratio)];
+    const lines = [line("過去の実績", past.at(-1)), line("いまの条件", now)];
+    if (after) lines.push(line("おすすめ", after.at(-1)));
+    $("#totals").replaceChildren(el("h2", {}, "合計の比較"), table(["", "広告費", outcome, "ROI"], lines, ""));
+  }
+  function adviceForm() {
+    const number = (label, props) => { const input = el("input", { type: "number", ...props }); return [input, el("label", {}, label, el("br"), input)]; };
+    const [total, totalLabel] = number("総額(空欄は過去と同じ)", { min: 1, step: "any" });
+    const [down, downLabel] = number("減らせる幅(%)", { min: 0, max: 100, value: 30, required: true });
+    const [up, upLabel] = number("増やせる幅(%)", { min: 0, max: 100, value: 30, required: true });
+    const frequency = el("input", { type: "checkbox", checked: true });
+    const go = el("button", {}, "計算する");
+    const form = el("form", {}, totalLabel, downLabel, upLabel,
+      ...(model.has_frequency ? [el("label", {}, frequency, " 頻度も最適にする")] : []), go);
+    form.onsubmit = async e => {
+      e.preventDefault();
+      go.disabled = true;
+      $("#advice").textContent = "計算しています…";
+      const asked = JSON.stringify(period());
+      await attempt(async () => {
+        const result = await post(`models/${id}/optimize`, { period: period(), budget: total.value ? Number(total.value) : null,
+          bounds: [{ max_decrease: down.value / 100, max_increase: up.value / 100 }], use_optimal_frequency: frequency.checked });
+        // The period may have changed in the meantime.
+        if (asked !== JSON.stringify(period())) return;
+        after = result.after;
+        showAdvice(result);
+        await update();
+      });
+      if ($("#advice").textContent === "計算しています…") $("#advice").textContent = "";
+      go.disabled = false;
+    };
+    return form;
+  }
+  function showAdvice(result) {
+    const channels = result.after.slice(0, -1);
+    const times = channels.map((p, i) => past[i].spend ? p.spend / past[i].spend : 0);
+    const use = el("button", { type: "button" }, "スライダーに反映する");
+    use.onclick = () => { state.m = times.map(t => Math.min(2, Number(t.toFixed(4)))); update(); };
+    const beyond = times.some(t => t > 2), moved = result.frequency.some(f => f != null);
+    $("#advice").replaceChildren(table(["チャネル", "広告費", "過去の何倍か", outcome, "ROI", ...(moved ? ["頻度"] : [])],
+      channels.map((p, i) => [p.channel, amount(p.spend), `${times[i].toFixed(2)}倍`, range(p.incremental_outcome, amount), range(p.roi, ratio),
+        ...(moved ? [result.frequency[i]?.toFixed(1) ?? "–"] : [])]), ""),
+      el("p", { className: "soft" }, "配分は平均の見込みから計算したもので、配分そのものの不確かさは示していません。"
+        + (moved ? "スライダーは過去の頻度のままで計算するため、反映しても見込みは少し変わります。" : "")
+        + (beyond ? "過去の2倍を超えるチャネルは、反映すると2倍に留まります。" : "")), use);
+  }
+  await update();
+}
+
+const planner = location.pathname.match(/^\/projects\/([^/]+)\/models\/([^/]+)\/scenario$/);
 const project = location.pathname.match(/^\/projects\/([^/]+)$/)?.[1];
 async function attempt(work) {
   try { await work(); $("#problem").textContent = ""; }
@@ -102,7 +226,12 @@ async function refresh() {
   await attempt(news);
   setTimeout(refresh, 2000);
 }
-refresh();
+if (planner) {
+  $("#drop").hidden = true;
+  attempt(() => showScenario(planner[1], planner[2]));
+  // The program ends when no page asks for anything.
+  setInterval(() => fetch("/api/instance").catch(() => {}), 60000);
+} else refresh();
 
 async function send(files) {
   for (const file of files) await attempt(async () => {

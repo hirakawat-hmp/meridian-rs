@@ -16,7 +16,7 @@
 | `meridian_model_building` | Pythonの部分をツールの呼び出しに置き換え、CSVの整形とフルファネルの手順を追加。`script_template.md` は削除。`data_builder_template.md` は `column_mapping.md`、`model_spec_template.md` は `model_spec.md` に改名 |
 | `meridian_budget_optimization` | `optimize_budget` に置き換え。`load_model.md` は削除 |
 | `meridian_result_visualization` | `get_results` と `create_report` に置き換え、テンプレートの直し方を追加。`load_model.md` は削除。`results_summary.md` は `report.md` に改名 |
-| `meridian_scenario_planner` | 入れていない(Looker StudioとColab向けのため) |
+| `meridian_scenario_planner` | 入れていない(Looker StudioとColab向けのため)。代わりに、管理画面のシナリオプランナーを使う |
 
 確認の回数も減らしました。本家はファイルの置き場所やコードの断片にも承認を求めますが、ここでは列の対応、モデルの設定とEDAの指摘、予算の条件だけにしています。
 

@@ -168,6 +168,68 @@ pub struct ResponseCurve {
     pub points: Vec<(f64, Stat)>,
 }
 
+/// What each draw expects of each paid channel at several spends, so that any mix of spends
+/// can be looked up at once.
+#[derive(Debug, Clone)]
+pub struct SpendGrid {
+    pub channels: Vec<String>,
+    /// Past spend by channel.
+    pub spend: Vec<f64>,
+    /// Ascending, and applied to the past spend.
+    pub multipliers: Vec<f64>,
+    /// `[draw][channel][multiplier]`
+    outcomes: Vec<Vec<Vec<f64>>>,
+    confidence_level: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SpendOutcome {
+    pub channel: String,
+    pub spend: f64,
+    pub incremental_outcome: Stat,
+    pub roi: Stat,
+}
+
+impl SpendGrid {
+    /// All paid channels, then their total, with one multiplier per channel. Between the
+    /// multipliers of the grid, outcomes are interpolated linearly.
+    pub fn at(&self, multipliers: &[f64]) -> Result<Vec<SpendOutcome>> {
+        let n = self.channels.len();
+        let grid = &self.multipliers;
+        let position = |x: &f64| {
+            let k = grid.partition_point(|g| g < x);
+            match grid.get(k)? {
+                g if g == x => Some((k, k, 0.0)),
+                g if k > 0 => Some((k - 1, k, (x - grid[k - 1]) / (g - grid[k - 1]))),
+                _ => None,
+            }
+        };
+        let at: Option<Vec<_>> = multipliers.iter().map(position).collect();
+        let Some(at) = at.filter(|at| at.len() == n) else {
+            let (low, high) = (grid.first(), grid.last());
+            return Err(format!("expected {n} multipliers from {low:?} to {high:?}").into());
+        };
+        let draws: Vec<Vec<f64>> = self
+            .outcomes
+            .iter()
+            .map(|o| o.iter().zip(&at).map(|(o, (a, b, t))| o[*a] + (o[*b] - o[*a]) * t).collect())
+            .collect();
+        let row = |channel: &str, range: Range<usize>| {
+            let spend: f64 = range.clone().map(|m| self.spend[m] * multipliers[m]).sum();
+            let total: Vec<f64> = draws.iter().map(|d| d[range.clone()].iter().sum()).collect();
+            SpendOutcome {
+                channel: channel.into(),
+                spend,
+                roi: Stat::new(total.iter().map(|o| o / spend).collect(), self.confidence_level),
+                incremental_outcome: Stat::new(total, self.confidence_level),
+            }
+        };
+        let mut rows: Vec<_> = self.channels.iter().enumerate().map(|(m, c)| row(c, m..m + 1)).collect();
+        rows.push(row(ALL_CHANNELS, 0..n));
+        Ok(rows)
+    }
+}
+
 /// A channel's quantity split by path. Without mediators, all of it is remaining.
 #[derive(Debug, Clone, Serialize)]
 pub struct Decomposition {
@@ -415,9 +477,24 @@ impl<'a> Analyzer<'a> {
     /// Incremental outcome when a channel's historical spend is multiplied by each of
     /// `multipliers`, with its media spread over geos and dates as before.
     pub fn response_curves(&self, scope: &Scope, multipliers: &[f64]) -> Result<Vec<ResponseCurve>> {
+        let grid = self.spend_grid(scope, multipliers)?;
+        let curve = |(m, spend): (usize, &f64)| ResponseCurve {
+            channel: grid.channels[m].clone(),
+            points: multipliers
+                .iter()
+                .enumerate()
+                .map(|(k, multiplier)| {
+                    let draws = grid.outcomes.iter().map(|o| o[m][k]).collect();
+                    (spend * multiplier, Stat::new(draws, scope.confidence_level))
+                })
+                .collect(),
+        };
+        Ok(grid.spend.iter().enumerate().map(curve).collect())
+    }
+
+    /// `multipliers` must ascend for `SpendGrid::at`.
+    pub fn spend_grid(&self, scope: &Scope, multipliers: &[f64]) -> Result<SpendGrid> {
         let weights = self.weights(scope)?;
-        let spend = self.spend(&self.selected(scope)?);
-        // [draw][channel][multiplier]
         let outcomes = self.per_draw(|i| {
             let curve = |p: &Paths| {
                 multipliers
@@ -427,18 +504,13 @@ impl<'a> Analyzer<'a> {
             };
             self.paid_paths(i, &weights).iter().map(curve).collect::<Vec<_>>()
         });
-        let curve = |(m, spend): (usize, &f64)| ResponseCurve {
-            channel: self.model.data.channels[m].name.clone(),
-            points: multipliers
-                .iter()
-                .enumerate()
-                .map(|(k, multiplier)| {
-                    let draws = outcomes.iter().map(|o| o[m][k]).collect();
-                    (spend * multiplier, Stat::new(draws, scope.confidence_level))
-                })
-                .collect(),
-        };
-        Ok(spend.iter().enumerate().map(curve).collect())
+        Ok(SpendGrid {
+            channels: self.paid_channels().into_iter().map(String::from).collect(),
+            spend: self.spend(&self.selected(scope)?),
+            multipliers: multipliers.to_vec(),
+            outcomes,
+            confidence_level: scope.confidence_level,
+        })
     }
 
     /// The best frequency of each paid channel that has one, out of `grid`. By default the

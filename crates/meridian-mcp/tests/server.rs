@@ -267,6 +267,31 @@ fn a_funnel_from_file_to_budget() {
         assert_eq!(dashboard.own(&format!("GET /projects/{project}/reports/{file}"), "").0, 404);
     }
 
+    // The scenario planner starts from the results, and its advice is that of the tool.
+    let post = |what: &str, body: Value| {
+        let line = format!("POST /api/models/{}/{what}", model_id.as_str().unwrap());
+        let (status, _, body) = dashboard.own(&line, &body.to_string());
+        (status, serde_json::from_str::<Value>(&body).unwrap())
+    };
+    let same = |rows: &Value, of: &Value| {
+        for (row, of) in rows.as_array().unwrap().iter().zip(of.as_array().unwrap()) {
+            for field in ["channel", "spend", "incremental_outcome", "roi"] {
+                assert_eq!(row[field], of[field], "{field}");
+            }
+        }
+    };
+    let (status, plan) = post("scenario", json!({}));
+    assert_eq!(status, 200, "{plan}");
+    same(&plan["past"], &channels["paid"]);
+    let (_, plan) = post("scenario", json!({ "multipliers": [0.5, 1, 2] }));
+    same(&plan["past"], &channels["paid"]);
+    assert_ne!(plan["plan"][0], plan["past"][0]);
+    assert_eq!(plan["plan"][1], plan["past"][1]);
+    assert_eq!(post("scenario", json!({ "multipliers": [0.5, 1, 2.1] })).0, 400);
+    assert_eq!(post("optimize", json!({ "bounds": bounds })), (200, budget));
+    let shown = server.ok("open_dashboard", json!({ "model_id": model_id }));
+    assert!(shown["url"].as_str().unwrap().ends_with("/scenario"));
+
     let models = server.ok("list_items", json!({ "kind": "models" }));
     assert_eq!(&models["items"][0]["id"], model_id);
     let db = rusqlite::Connection::open(home.join("meridian.db")).unwrap();

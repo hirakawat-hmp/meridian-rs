@@ -85,7 +85,7 @@ struct RunId {
 }
 
 /// First and last date of the data to use, as yyyy-mm-dd. Both are optional and inclusive.
-#[derive(Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Period {
     start: Option<String>,
@@ -180,6 +180,8 @@ pub struct CreateReport {
 struct OpenDashboard {
     /// The project to show. All of them if left out.
     project_id: Option<String>,
+    /// Shows the scenario planner of this model instead.
+    model_id: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -271,12 +273,7 @@ impl Server {
         annotations(read_only_hint = true)
     )]
     fn optimize_budget(&self, Parameters(args): Parameters<OptimizeBudget>) -> CallToolResult {
-        answer(|store| {
-            let fitted = Fitted::load(store, &args.model_id)?;
-            let analyzer = fitted.analyzer()?;
-            let channels = analyzer.paid_channels();
-            Ok(to_json(&optimize(&analyzer, &options(args.optimize, &channels)?)?))
-        })
+        answer(|store| budget(&Fitted::load(store, &args.model_id)?, args.optimize))
     }
 
     #[tool(
@@ -287,10 +284,10 @@ impl Server {
     }
 
     #[tool(
-        description = "Opens the dashboard in the user's browser: projects, progress of runs, reports, and a place to drop CSV files. It runs on this computer alone and stays when Claude closes"
+        description = "Opens the dashboard in the user's browser: projects, progress of runs, reports, and a place to drop CSV files. With a model_id, opens its scenario planner, where the user moves the spend of each channel with sliders and sees the expected outcome. It runs on this computer alone and stays when Claude closes"
     )]
     fn open_dashboard(&self, Parameters(args): Parameters<OpenDashboard>) -> CallToolResult {
-        answer(|store| dashboard::open(store, args.project_id.as_deref()))
+        answer(|store| dashboard::open(store, args.project_id.as_deref(), args.model_id.as_deref()))
     }
 
     #[tool(
@@ -387,6 +384,12 @@ pub fn results(fitted: &Fitted, kind: ResultKind, scope: &Scope) -> Result<Value
             json!({ "models": models })
         }
     })
+}
+
+pub fn budget(fitted: &Fitted, args: Optimize) -> Result<Value> {
+    let analyzer = fitted.analyzer()?;
+    let channels = analyzer.paid_channels();
+    Ok(to_json(&optimize(&analyzer, &options(args, &channels)?)?))
 }
 
 pub fn options(args: Optimize, channels: &[&str]) -> Result<Options> {

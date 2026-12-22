@@ -63,5 +63,7 @@ anything else.
     *   It assumes the same unit costs, and the same spread over geos and dates,
         as in the period.
     *   A result far beyond past spend is extrapolation.
+*   If the user wants to try out spends themselves, call `open_dashboard` with
+    the `model_id`. It opens a scenario planner with a slider for each channel.
 *   For a file to share, call `create_report` with the same scenario in
     `optimize`.
