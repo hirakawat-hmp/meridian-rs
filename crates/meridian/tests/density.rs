@@ -1,7 +1,8 @@
 //! Checks log densities and gradients against Meridian 2.3.0. See `reference/density.py`.
 
+use meridian::data::InputData;
 use meridian::holdout::{HeldOutPeriod, Holdout};
-use meridian::model::{MediaEffects, Model, ModelSpec};
+use meridian::model::{CalibrationPeriod, MediaEffects, Model, ModelSpec};
 use meridian::prior::Prior;
 use meridian::transform::{Decay, Knots};
 use serde_json::Value;
@@ -10,6 +11,23 @@ mod sample_data;
 use sample_data::{
     CONTROLS, holdout, load, load_frequency, load_funnel, load_treatments, set_treatment_options,
 };
+
+fn calibration(channel: Option<&str>, start: &str, end: Option<&str>) -> CalibrationPeriod {
+    CalibrationPeriod {
+        channels: channel.map(|c| vec![c.into()]),
+        start: Some(start.into()),
+        end: end.map(String::from),
+    }
+}
+
+/// The reference's `CALIBRATION`.
+fn calibrations() -> Vec<CalibrationPeriod> {
+    vec![
+        calibration(Some("Channel1"), "2021-02-08", Some("2021-08-30")),
+        calibration(Some("Channel2"), "2021-08-30", Some("2021-11-29")),
+        calibration(Some("Channel2"), "2023-10-02", None),
+    ]
+}
 
 fn case(name: &str) -> Model {
     let mut spec = ModelSpec { knots: Knots::Count(10), ..Default::default() };
@@ -77,6 +95,21 @@ fn case(name: &str) -> Model {
             spec.unique_sigma_for_each_geo = true;
             spec.holdout = Some(holdout());
         }
+        "national_calibration" => {
+            (data.0, spec.knots) = (false, Knots::Default);
+            spec.hill_before_adstock = true;
+            spec.roi_calibration = vec![calibration(None, "2021-08-30", Some("2021-11-29"))];
+        }
+        "calibration" => {
+            data.2 = 5;
+            spec.priors.slope_m = Some(sampled_slope);
+            spec.roi_calibration = calibrations();
+        }
+        "frequency_calibration" => {
+            spec.roi_calibration = calibrations();
+            spec.roi_calibration.push(calibration(Some("Channel3"), "2022-01-03", Some("2022-06-27")));
+            return Model::new(&load_frequency(false), &spec).unwrap();
+        }
         _ => panic!("unknown case {name}"),
     }
     Model::new(&load(data.0, data.1, data.2), &spec).unwrap()
@@ -127,10 +160,35 @@ fn density_and_gradient_match_meridian() {
     }
 }
 
+#[test]
+fn rejects_a_calibration_that_does_not_fit() {
+    let mut data = load(true, true, 5);
+    let error = |data: &InputData, period: CalibrationPeriod| {
+        let spec = ModelSpec { roi_calibration: vec![period], ..Default::default() };
+        Model::new(data, &spec).err().unwrap().to_string()
+    };
+    let unknown = error(&data, calibration(Some("Channel9"), "2021-08-30", None));
+    assert!(unknown.contains("`Channel9`"), "{unknown}");
+    // Before the first KPI there is media, but no spend.
+    let no_spend = error(&data, calibration(None, "2021-01-25", Some("2021-02-22")));
+    assert!(no_spend.contains("`Channel0` has no media or no spend"), "{no_spend}");
+    let n = data.media_times.len();
+    data.channels[1].media.iter_mut().enumerate().filter(|(i, _)| i % n >= n - 3).for_each(|(_, x)| *x = 0.0);
+    let no_media = error(&data, calibration(None, &data.times[n - 5 - 3].clone(), None));
+    assert!(no_media.contains("`Channel1` has no media or no spend"), "{no_media}");
+}
+
 /// Covers the map to the unbounded space, which the reference does not.
 #[test]
 fn unbounded_gradient_matches_finite_differences() {
-    for name in ["national", "geo_options", "organic", "organic_frequency", "treatment_options"] {
+    for name in [
+        "national",
+        "geo_options",
+        "organic",
+        "organic_frequency",
+        "treatment_options",
+        "frequency_calibration",
+    ] {
         let model = case(name);
         let q: Vec<f64> = (0..model.dim()).map(|i| (i as f64 * 0.7).sin() * 0.5).collect();
         let mut grad = vec![0.0; q.len()];

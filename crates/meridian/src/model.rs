@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Result;
 use crate::data::{InputData, Media, Series, mean};
-use crate::holdout::Holdout;
+use crate::holdout::{Holdout, by_period};
 use crate::prior::Prior;
 use crate::sample::ChainDraws;
 use crate::transform::{
@@ -36,6 +36,17 @@ pub enum TreatmentBaseline {
     Max,
     /// Per capita, if the treatment is scaled by population.
     Value(f64),
+}
+
+/// Dates that the ROI prior of some channels is about, such as those of an experiment.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct CalibrationPeriod {
+    /// Paid channels. `None` is all of them.
+    pub channels: Option<Vec<String>>,
+    /// First and last date, inclusive. `None` is that of the media data.
+    pub start: Option<String>,
+    pub end: Option<String>,
 }
 
 /// Model settings. The defaults are those of Meridian.
@@ -63,6 +74,9 @@ pub struct ModelSpec {
     pub population_scaled_treatments: Vec<String>,
     /// By non-media treatment. `min` for those left out.
     pub treatment_baselines: BTreeMap<String, TreatmentBaseline>,
+    /// `priors.roi_m` is the ROI of the media and spend on these dates alone. For channels that
+    /// no period is for, it is that of all dates.
+    pub roi_calibration: Vec<CalibrationPeriod>,
     /// KPI data to leave out of the fit, to see how well the model predicts it.
     pub holdout: Option<Holdout>,
 }
@@ -82,6 +96,7 @@ impl Default for ModelSpec {
             population_scaled_controls: vec![],
             population_scaled_treatments: vec![],
             treatment_baselines: BTreeMap::new(),
+            roi_calibration: vec![],
             holdout: None,
         }
     }
@@ -206,6 +221,8 @@ pub struct Model {
     saturates: Vec<bool>,
     /// `[channel]`, each `[geo][media_time]`. Paid channels come first.
     pub(crate) media: Vec<Vec<f64>>,
+    /// The same with 0 on the dates that the ROI prior is about. `None` if that is all dates.
+    uncalibrated_media: Vec<Option<Vec<f64>>>,
     /// Media per capita of each channel is divided by this.
     pub(crate) media_scale: Vec<f64>,
     /// `[control]`, each `[geo][time]`
@@ -258,13 +275,38 @@ impl Model {
             n => return Err(format!("{n} adstock decay functions for {n_channels} channels").into()),
         };
 
+        let calibrated = calibrated_dates(data, &spec.roi_calibration)?;
+        let spend: Vec<f64> = data.channels.iter().map(|c| c.spend.iter().sum()).collect();
+        let calibrated_spend = |m: usize, dates: &Vec<bool>| -> f64 {
+            let kpi_dates = &dates[n_media_times - n_times..];
+            data.channels[m]
+                .spend
+                .iter()
+                .zip(kpi_dates.iter().cycle())
+                .filter(|(_, d)| **d)
+                .map(|(x, _)| x)
+                .sum()
+        };
+        let mut effect_unit: Vec<f64> = (0..n_paid)
+            .map(|m| calibrated[m].as_ref().map_or(spend[m], |dates| calibrated_spend(m, dates)))
+            .collect();
+
         let used = n_media_times.min(n_times + spec.max_lag);
-        for Media { name, units, frequency } in data.media() {
+        for (m, Media { name, units, frequency }) in data.media().enumerate() {
             let has_effect =
                 |i: usize| i % n_media_times >= n_media_times - used && frequency.is_none_or(|f| f[i] > 0.0);
-            if !units.iter().enumerate().any(|(i, x)| *x > 0.0 && has_effect(i)) {
+            let mut active = units.iter().enumerate().filter(|(i, x)| **x > 0.0 && has_effect(*i)).peekable();
+            if active.peek().is_none() {
                 return Err(format!(
                     "media of `{name}` is 0 on every date that can affect the KPI; drop the channel"
+                )
+                .into());
+            }
+            if let Some(Some(dates)) = calibrated.get(m)
+                && (effect_unit[m] == 0.0 || !active.any(|(i, _)| dates[i % n_media_times]))
+            {
+                return Err(format!(
+                    "`{name}` has no media or no spend on the dates of its ROI calibration, so it has no ROI there"
                 )
                 .into());
             }
@@ -278,6 +320,11 @@ impl Model {
 
         let (media, media_scale): (Vec<Vec<f64>>, Vec<f64>) =
             data.media().map(|m| scale_media(data, m.units)).unzip();
+        let without = |(m, media): (usize, &Vec<f64>)| {
+            let dates = calibrated.get(m)?.as_ref()?;
+            Some(media.iter().zip(dates.iter().cycle()).map(|(x, d)| if *d { 0.0 } else { *x }).collect())
+        };
+        let uncalibrated_media = media.iter().enumerate().map(without).collect();
         let controls = scale_series(data, &data.controls, &spec.population_scaled_controls)?;
         let controls: Vec<Vec<f64>> = controls.into_iter().map(|(x, ..)| x).collect();
         let (kpi, kpi_mean, kpi_sd) = scale_kpi(data);
@@ -289,13 +336,11 @@ impl Model {
                 data.revenue_per_kpi.as_ref().map_or(1.0, |r| r[i]) * data.population[i / n_times] * kpi_sd
             })
             .collect();
-        let spend: Vec<f64> = data.channels.iter().map(|c| c.spend.iter().sum()).collect();
         let total_outcome: f64 = match &data.revenue_per_kpi {
             Some(r) => dot(&data.kpi, r),
             None => data.kpi.iter().sum(),
         };
         let treatments = scale_treatments(data, spec, &outcome_scale)?;
-        let mut effect_unit = spend.clone();
         effect_unit.resize(n_channels, total_outcome);
 
         let series = data.controls.iter().chain(&data.non_media_treatments).map(|c| c.name.as_str());
@@ -390,6 +435,7 @@ impl Model {
             decay,
             saturates,
             media,
+            uncalibrated_media,
             media_scale,
             controls,
             treatments,
@@ -674,17 +720,21 @@ impl Model {
     pub(crate) fn channel_forward(&self, m: usize, theta: &[f64]) -> ChannelPass {
         let (n_geos, n_times) = (self.n_geos, self.n_times);
         let at = |block: usize| theta[self.offsets[block] + m];
-        let transformed = self.transform(m, theta, &self.media[m], self.frequency(m));
+        let transform = |media: &Vec<f64>| self.transform(m, theta, media, self.frequency(m));
+        let transformed = transform(&self.media[m]);
+        let uncalibrated = self.uncalibrated_media[m].as_ref().map(transform);
 
         // The ROI or contribution fixes the total incremental outcome, which sets the coefficients.
         let outcome = at(EFFECT) * self.effect_unit[m];
         let dev = &theta[self.offsets[BETA_DEV] + m * n_geos..][..n_geos];
-        let unit_outcome: Vec<f64> = transformed
-            .output
-            .chunks(n_times)
-            .zip(self.outcome_scale.chunks(n_times))
-            .map(|(x, scale)| dot(x, scale))
-            .collect();
+        let by_geo = |t: &Transformed| -> Vec<f64> {
+            let geos = t.output.chunks(n_times).zip(self.outcome_scale.chunks(n_times));
+            geos.map(|(x, scale)| dot(x, scale)).collect()
+        };
+        let mut unit_outcome = by_geo(&transformed);
+        if let Some(t) = &uncalibrated {
+            add_scaled(&mut unit_outcome, -1.0, &by_geo(t));
+        }
         let eta = at(ETA);
         let beta = if self.normal_effects {
             let mean = (outcome - eta * dot(&unit_outcome, dev)) / unit_outcome.iter().sum::<f64>();
@@ -694,14 +744,13 @@ impl Model {
             let scale = outcome / dot(&unit_outcome, &effects);
             effects.iter().map(|e| scale * e).collect()
         };
-        ChannelPass { transformed, unit_outcome, beta }
+        ChannelPass { transformed, uncalibrated, unit_outcome, beta }
     }
 
     /// Adds the channel's part of the gradient, given the derivative `d` of the
     /// log density in the expected KPI.
     fn channel_backward(&self, m: usize, theta: &[f64], c: &ChannelPass, d: &[f64], grad: &mut [f64]) {
         let (n_geos, n_times) = (self.n_geos, self.n_times);
-        let (ec, slope) = (theta[self.offsets[EC] + m], theta[self.offsets[SLOPE] + m]);
         let (roi, eta) = (theta[self.offsets[EFFECT] + m], theta[self.offsets[ETA] + m]);
         let dev = &theta[self.offsets[BETA_DEV] + m * n_geos..][..n_geos];
         let d_beta: Vec<f64> = (0..n_geos)
@@ -742,6 +791,27 @@ impl Model {
             let scale = &self.outcome_scale[t.clone()];
             d_media.extend(d[t].iter().zip(scale).map(|(d, s)| d * beta + d_unit * s));
         }
+        self.transform_backward(m, theta, &self.media[m], &c.transformed, d_media, grad);
+        if let (Some(media), Some(transformed)) = (&self.uncalibrated_media[m], &c.uncalibrated) {
+            let scale = self.outcome_scale.chunks(n_times).zip(&d_unit);
+            let d_media = scale.flat_map(|(scale, d_unit)| scale.iter().map(move |s| -d_unit * s)).collect();
+            self.transform_backward(m, theta, media, transformed, d_media, grad);
+        }
+    }
+
+    /// Adds to the gradient what the parameters of [`Model::transform`] do through its output,
+    /// given the derivative `d_media` in the output.
+    fn transform_backward(
+        &self,
+        m: usize,
+        theta: &[f64],
+        media: &[f64],
+        transformed: &Transformed,
+        mut d_media: Vec<f64>,
+        grad: &mut [f64],
+    ) {
+        let n_times = self.n_times;
+        let (ec, slope) = (theta[self.offsets[EC] + m], theta[self.offsets[SLOPE] + m]);
         let slope_is_free = !matches!(self.priors[self.offsets[SLOPE] + m], Prior::Fixed(_));
         let mut d_hill = |xs: &[f64], d_out: &mut [f64]| {
             if !self.saturates[m] {
@@ -751,31 +821,30 @@ impl Model {
             // Hill depends on `x / ec` alone.
             grad[self.offsets[EC] + m] -= dot(d_out, xs) / ec;
         };
-        let mut d_weights = vec![0.0; c.transformed.weights.len()];
+        let mut d_weights = vec![0.0; transformed.weights.len()];
         if self.hill_first(m) {
-            let mut d_saturated = vec![0.0; c.transformed.intermediate.len()];
-            for ((media, d_media), d_saturated) in c
-                .transformed
+            let mut d_saturated = vec![0.0; transformed.intermediate.len()];
+            for ((x, d_media), d_saturated) in transformed
                 .intermediate
                 .chunks(self.n_media_times)
                 .zip(d_media.chunks(n_times))
                 .zip(d_saturated.chunks_mut(self.n_media_times))
             {
-                adstock_back(media, &c.transformed.weights, d_media, &mut d_weights, Some(d_saturated));
+                adstock_back(x, &transformed.weights, d_media, &mut d_weights, Some(d_saturated));
             }
             if let Some(frequency) = self.frequency(m) {
-                d_saturated.iter_mut().zip(&self.media[m]).for_each(|(d, reach)| *d *= reach);
+                d_saturated.iter_mut().zip(media).for_each(|(d, reach)| *d *= reach);
                 d_hill(frequency, &mut d_saturated);
             } else {
-                d_hill(&self.media[m], &mut d_saturated);
+                d_hill(media, &mut d_saturated);
             }
         } else {
-            d_hill(&c.transformed.intermediate, &mut d_media);
-            for (media, d_media) in self.media[m].chunks(self.n_media_times).zip(d_media.chunks(n_times)) {
-                adstock_back(media, &c.transformed.weights, d_media, &mut d_weights, None);
+            d_hill(&transformed.intermediate, &mut d_media);
+            for (media, d_media) in media.chunks(self.n_media_times).zip(d_media.chunks(n_times)) {
+                adstock_back(media, &transformed.weights, d_media, &mut d_weights, None);
             }
         }
-        grad[self.offsets[ALPHA] + m] += dot(&d_weights, &c.transformed.d_weights);
+        grad[self.offsets[ALPHA] + m] += dot(&d_weights, &transformed.d_weights);
     }
 }
 
@@ -808,7 +877,10 @@ pub(crate) struct Transformed {
 /// What the backward pass of a channel needs from its forward pass.
 pub(crate) struct ChannelPass {
     pub transformed: Transformed,
-    /// Incremental outcome per unit of coefficient, by geo.
+    /// Of `Model::uncalibrated_media`.
+    uncalibrated: Option<Transformed>,
+    /// Incremental outcome per unit of coefficient, by geo. With an ROI calibration, that of the
+    /// media on its dates.
     unit_outcome: Vec<f64>,
     /// `[geo]`
     pub beta: Vec<f64>,
@@ -847,6 +919,15 @@ pub(crate) fn scale_series(
         standardize(scaled.unwrap_or_else(|| c.values.clone()))
     };
     Ok(series.iter().map(scale).collect())
+}
+
+/// By paid channel, whether its ROI prior is about each media date. `None` if it is about all.
+fn calibrated_dates(data: &InputData, periods: &[CalibrationPeriod]) -> Result<Vec<Option<Vec<bool>>>> {
+    let channels: Vec<String> = data.channels.iter().map(|c| c.name.clone()).collect();
+    let named = periods.iter().map(|p| (&p.channels, &p.start, &p.end));
+    let mask = by_period("the ROI calibration", named, &channels, &data.media_times)?;
+    let some_only = |dates: &[bool]| dates.contains(&true) && dates.contains(&false);
+    Ok(mask.chunks(data.media_times.len()).map(|dates| some_only(dates).then(|| dates.to_vec())).collect())
 }
 
 fn scale_treatments(data: &InputData, spec: &ModelSpec, outcome_scale: &[f64]) -> Result<Vec<Treatment>> {

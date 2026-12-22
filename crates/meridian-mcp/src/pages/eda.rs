@@ -487,6 +487,10 @@ fn expectations(priors: &super::Priors, spec: &Value, w: &Words, out: &mut Vec<P
             format!("広告がないときの{}が負になる想定は、広告を大きく見すぎている。", w.outcome()),
         )];
         match spec["model"]["priors"]["roi_m"].as_array().map(Vec::len) {
+            _ if spec["model"]["roi_calibration"].as_array().is_some_and(|p| !p.is_empty()) => notes.push((
+                "一部の期間についての想定".into(),
+                "ROIの想定を、指定した期間の広告だけに置いたチャネルがある。ほかの期間の効果は、そこから計算した。".into(),
+            )),
             None if !w.revenue => {}
             None | Some(1) => notes.push((
                 "広告費が多いほど、想定も大きい".into(),
