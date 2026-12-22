@@ -28,7 +28,6 @@
 - 複数モデルの予算最適化(`MultiModelBudgetOptimizer`、2.3.0で追加)
 - 実験結果からROIの事前分布を作る機能(`CalibrationBuilder`)
 - ノットの自動選択(AKS)
-- ROI以外の事前分布(有料媒体の限界ROI・寄与度・係数、費用のない媒体と非メディア施策の係数)
 - ベースラインの合計を負にしない設定(`allows_negative_aggregate_baseline`)
 - 新しいデータでの予測と予算最適化(`new_data`)
 - 地域や日付に分かれていない広告費の入力

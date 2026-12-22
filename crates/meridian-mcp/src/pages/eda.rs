@@ -491,6 +491,12 @@ fn expectations(priors: &super::Priors, spec: &Value, w: &Words, out: &mut Vec<P
                 "一部の期間についての想定".into(),
                 "ROIの想定を、指定した期間の広告だけに置いたチャネルがある。ほかの期間の効果は、そこから計算した。".into(),
             )),
+            _ if spec["model"]["paid_prior_types"].as_array().is_some_and(|t| t.iter().any(|t| t != "roi")) => {
+                notes.push((
+                    "ROI以外の想定".into(),
+                    "ROIではなく、限界ROI、成果に占める割合、係数のどれかに想定を置いたチャネルがある。".into(),
+                ))
+            }
             None if !w.revenue => {}
             None | Some(1) => notes.push((
                 "広告費が多いほど、想定も大きい".into(),

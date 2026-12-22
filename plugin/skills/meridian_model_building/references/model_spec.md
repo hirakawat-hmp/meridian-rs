@@ -36,6 +36,8 @@ default, so give only what differs.
 | `roi_calibration` | none: all dates | If what is known about the ROI, such as from an experiment, is about some dates only. Below. |
 | `holdout` | none | To see how well the model predicts data it was not fitted to. Below. |
 | `priors` | Meridian's | Below. |
+| `paid_prior_types` | `["roi"]` | What the prior of a paid channel is about, if not the ROI. Below. |
+| `organic_prior_types`, `treatment_prior_types` | `["contribution"]` | `["coefficient"]` for a prior on the coefficients. Below. |
 
 ## ROI Calibration
 
@@ -87,5 +89,21 @@ dates still count.
     frequency.
 *   `contribution_n` is the share of the total outcome that each non-media
     treatment drives over its baseline. It may be negative.
+*   `paid_prior_types` chooses the field that counts. It takes one type for all
+    paid channels, or one per channel. The fields still have one prior for all or
+    one per paid channel, and those of the other types are ignored.
+
+    | Type | Field | The prior is about |
+    | :--- | :--- | :--- |
+    | `roi` | `roi_m` | The ROI. |
+    | `mroi` | `mroi_m` | The ROI of the next 1% of media. The same one for all channels pulls the optimized budget toward the present one. |
+    | `contribution` | `contribution_m` | The share of the total outcome. For when the share is known, but not the ROI. |
+    | `coefficient` | `beta_m` | The coefficient. Not recommended: hard to interpret, and the results are noisier. |
+
+    `organic_prior_types` (`contribution_om` or `beta_om`) and
+    `treatment_prior_types` (`contribution_n` or `gamma_n`) work the same way.
+*   Without revenue per KPI, `mroi_m` has no default, nor has `roi_m` if some
+    paid channels have another type. Set them.
+*   Channels without an ROI prior are left out of the ROI checks of `health`.
 *   Kinds: `fixed`, `normal`, `half_normal`, `log_normal`, `shifted_log_normal`,
     `uniform`, `truncated_normal`, `beta`.

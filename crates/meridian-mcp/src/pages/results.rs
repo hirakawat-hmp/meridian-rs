@@ -647,7 +647,7 @@ fn check_row(c: &Check, has_holdout: bool, w: &Words) -> Vec<String> {
         let bad: Vec<&str> =
             c.channels.iter().filter(|c| c.status != "pass").map(|c| c.channel.as_str()).collect();
         if bad.is_empty() {
-            "全チャネルで基準内".into()
+            "基準外のチャネルはない".into()
         } else {
             format!("基準外：{}", w.who(bad))
         }
@@ -1524,8 +1524,22 @@ fn settings(d: &Data, w: &Words, out: &mut Vec<Page>) {
         _ if model["adstock_decay"][0] == "binomial" => "二項で減衰",
         _ => "等比で減衰",
     };
+    let roi_default = if w.revenue {
+        "既定の対数正規（0.2、0.9）"
+    } else {
+        "既定（KPIに合わせて計算）"
+    };
+    // Models from before there were types have none.
+    let types = model["paid_prior_types"].as_array().map_or(&[][..], Vec::as_slice);
+    let (name, field, default) = match types.first().and_then(Value::as_str) {
+        _ if types.iter().any(|t| *t != types[0]) => ("広告の事前分布", "", "種類をチャネルごとに指定"),
+        Some("mroi") => ("限界ROIの事前分布", "mroi_m", "既定の対数正規（0、0.5）"),
+        Some("contribution") => ("寄与度の事前分布", "contribution_m", ""),
+        Some("coefficient") => ("係数の事前分布", "beta_m", ""),
+        _ => ("ROIの事前分布", "roi_m", roi_default),
+    };
     let mut rows = vec![
-        vec!["ROIの事前分布".into(), prior(&model["priors"]["roi_m"], w.revenue)],
+        vec![name.into(), prior(&model["priors"][field], default)],
         vec!["効果が続く期間".into(), format!("最長{}{}（{decay}）", model["max_lag"], w.every())],
         vec!["時間の区切り".into(), knots],
         vec![
@@ -1578,7 +1592,7 @@ fn settings(d: &Data, w: &Words, out: &mut Vec<Page>) {
     }
 }
 
-fn prior(value: &Value, revenue: bool) -> String {
+fn prior(value: &Value, default: &str) -> String {
     let one = |p: &Value| {
         let (name, of) = p.as_object().and_then(|o| o.iter().next())?;
         let name = match name.as_str() {
@@ -1599,8 +1613,7 @@ fn prior(value: &Value, revenue: bool) -> String {
         Some(format!("{name}（{}）", numbers.join("、")))
     };
     match value.as_array().map(Vec::as_slice) {
-        None | Some([]) if revenue => "既定の対数正規（0.2、0.9）".into(),
-        None | Some([]) => "既定（KPIに合わせて計算）".into(),
+        None | Some([]) => default.into(),
         Some([p]) => one(p).unwrap_or_else(|| "–".into()),
         Some(_) => "チャネルごとに指定".into(),
     }

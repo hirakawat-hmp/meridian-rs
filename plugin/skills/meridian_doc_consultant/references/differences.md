@@ -12,9 +12,6 @@ If the documentation recommends one of these, say that it is not available here.
     a prior on the ROI, with `roi_calibration` for its dates.
 *   Choosing the number of knots automatically
 *   Media effects that change over time (`changepoints`)
-*   Priors on the marginal ROI, the contribution of paid media, or the
-    coefficients. For paid media, the prior is on the ROI, and for organic media
-    and non-media treatments on the contribution.
 *   Results or budgets for some of the geos only
 *   Budgets with new data, such as future unit costs, or over several models
 *   Meridian GeoX, Scenario Planner in Looker Studio, and loading models saved
@@ -42,6 +39,10 @@ If the documentation recommends one of these, say that it is not available here.
     frequency (`rf_roi_calibration` in Python).
 *   `holdout` takes `random` or `periods`. With `geos`, a period is a
     `GeoHoldoutSpec`, without them a `DateRange`.
+*   `media_prior_type` and `rf_prior_type` are `paid_prior_types` here, one for
+    all channels or one per channel. `organic_media_prior_type` and
+    `organic_rf_prior_type` are `organic_prior_types`, and
+    `non_media_treatments_prior_type` is `treatment_prior_types`.
 *   `n_adapt` and `n_burnin` are one number here, `n_tune`. Defaults: 4 chains,
     1,000 draws to tune, 1,000 to keep.
 *   Channels with reach and frequency share the prior fields of the others: what
