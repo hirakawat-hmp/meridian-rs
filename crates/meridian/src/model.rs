@@ -170,6 +170,18 @@ impl Model {
             n => return Err(format!("{n} adstock decay functions for {n_channels} channels").into()),
         };
 
+        let used = n_media_times.min(n_times + spec.max_lag);
+        for c in &data.channels {
+            let unused = |geo: &[f64]| geo[n_media_times - used..].iter().all(|v| *v == 0.0);
+            if c.media.chunks(n_media_times).all(unused) {
+                return Err(format!(
+                    "media of `{}` is 0 on every date that can affect the KPI; drop the channel",
+                    c.name
+                )
+                .into());
+            }
+        }
+
         // Scaling.
         let per_capita = |values: &[f64]| -> Vec<f64> {
             let n = values.len() / n_geos;

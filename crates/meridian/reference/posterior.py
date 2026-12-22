@@ -18,7 +18,6 @@ from meridian.model import model, spec
 PARAMETERS = ["roi_m", "alpha_m", "ec_m", "eta_m", "gamma_c", "sigma"]
 
 kind = sys.argv[1]
-start = time.time()
 draws = subprocess.run(
     ["cargo", "run", "--release", "-q", "--example", "fit", kind], check=True, capture_output=True, text=True)
 rust = {k: np.array(v) for k, v in json.loads(draws.stdout).items()}

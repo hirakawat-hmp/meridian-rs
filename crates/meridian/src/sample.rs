@@ -44,8 +44,7 @@ pub fn sample_posterior(model: &Model, settings: &SampleSettings) -> Result<Vec<
 }
 
 fn run_chain(model: &Model, settings: &SampleSettings, chain: u64) -> Result<ChainDraws> {
-    let mut nuts =
-        DiagNutsSettings { num_tune: settings.n_tune as u64, seed: settings.seed, ..Default::default() };
+    let mut nuts = DiagNutsSettings { num_tune: settings.n_tune as u64, ..Default::default() };
     nuts.adapt_options.step_size_settings.target_accept = settings.target_accept;
     let mut rng = StdRng::seed_from_u64(settings.seed.wrapping_add(chain << 32));
     let mut sampler = nuts.new_chain(chain, CpuMath::new(Density(model)), &mut rng)?;

@@ -66,8 +66,8 @@ pub struct ChannelColumns {
 }
 
 impl InputData {
-    /// Reads one row per geo and date. Dates on which a non-media value is
-    /// empty are media-only and must come before all other dates.
+    /// Reads one row per geo and date. Dates on which every non-media value is
+    /// empty in every geo are media-only and must come before all other dates.
     pub fn from_csv(reader: impl Read, columns: &Columns) -> Result<Self> {
         let mut csv = csv::Reader::from_reader(reader);
         let headers = csv.headers()?.clone();
@@ -92,7 +92,7 @@ impl InputData {
 
         let mut geos = BTreeSet::new();
         let mut dates = BTreeSet::new();
-        let mut media_only = BTreeSet::new();
+        let mut with_outcome = BTreeSet::new();
         let mut rows: HashMap<(String, String), Vec<f64>> = HashMap::new();
         for record in csv.records() {
             let record = record?;
@@ -108,8 +108,9 @@ impl InputData {
                         .map_err(|_| format!("`{name}` is not a number at {geo}, {time}: `{s}`")),
                 })
                 .collect::<std::result::Result<Vec<_>, _>>()?;
-            if values[..n_non_media].iter().any(|v| v.is_nan()) {
-                media_only.insert(time.clone());
+            // A partly empty date stays among `times`, so that `validate` rejects it.
+            if values[..n_non_media].iter().any(|v| !v.is_nan()) {
+                with_outcome.insert(time.clone());
             }
             dates.insert(time.clone());
             geos.insert(geo.clone());
@@ -118,6 +119,7 @@ impl InputData {
             }
         }
 
+        let media_only: BTreeSet<_> = dates.difference(&with_outcome).cloned().collect();
         // Meridian's order: Geo2 comes before Geo10.
         let mut geos: Vec<String> = geos.into_iter().collect();
         geos.sort_by(|a, b| natural_key(a).cmp(&natural_key(b)));
@@ -155,13 +157,12 @@ impl InputData {
             .map(|name| Ok(Series { name: name.clone(), values: series(next(), &times)? }))
             .collect::<Result<Vec<_>>>()?;
         let spend = columns.channels.iter().map(|_| series(next(), &times)).collect::<Result<Vec<_>>>()?;
-        // Meridian averages the population of each geo over time.
-        let population = columns
-            .population
-            .as_ref()
-            .map(|_| series(next(), &media_times))
-            .transpose()?
-            .map(|p| p.chunks(media_times.len()).map(mean).collect::<Vec<_>>());
+        // Meridian averages the population of each geo over time, without empty values.
+        let population =
+            columns.population.as_ref().map(|_| series(next(), &media_times)).transpose()?.map(|p| {
+                let known = |geo: &[f64]| geo.iter().copied().filter(|v| !v.is_nan()).collect::<Vec<_>>();
+                p.chunks(media_times.len()).map(|geo| mean(&known(geo))).collect::<Vec<_>>()
+            });
         let channels = columns
             .channels
             .iter()
@@ -323,8 +324,8 @@ mod tests {
     fn leading_rows_without_kpi_are_media_only() {
         // Rows are deliberately out of order.
         let csv = "geo,time,kpi,pop,tv,tv_spend\n\
-                   a,2024-01-15,3,10,5,1\na,2024-01-01,,10,7,\na,2024-01-08,2,10,6,1\n\
-                   b,2024-01-01,,20,1,\nb,2024-01-08,4,20,2,1\nb,2024-01-15,5,20,3,1\n";
+                   a,2024-01-15,3,10,5,1\na,2024-01-01,,,7,\na,2024-01-08,2,10,6,1\n\
+                   b,2024-01-01,,,1,\nb,2024-01-08,4,20,2,1\nb,2024-01-15,5,20,3,1\n";
         let data = InputData::from_csv(csv.as_bytes(), &columns()).unwrap();
         assert_eq!(data.times, ["2024-01-08", "2024-01-15"]);
         assert_eq!(data.kpi, [2.0, 3.0, 4.0, 5.0]);
@@ -345,8 +346,14 @@ mod tests {
             let csv = format!("geo,time,kpi,pop,tv,tv_spend\n{rows}");
             InputData::from_csv(csv.as_bytes(), &columns()).unwrap_err().to_string()
         };
-        let gap = load("a,2024-01-01,1,1,1,1\na,2024-01-08,,1,1,1\na,2024-01-15,1,1,1,1\n");
+        let gap = load("a,2024-01-01,1,1,1,1\na,2024-01-08,,1,1,\na,2024-01-15,1,1,1,1\n");
         assert!(gap.contains("only the earliest dates"), "{gap}");
+        let partial =
+            load("a,2024-01-01,1,1,1,\na,2024-01-08,1,1,1,1\nb,2024-01-01,1,1,1,1\nb,2024-01-08,1,1,1,1\n");
+        assert!(partial.contains("spend of `tv` has missing"), "{partial}");
+        let one_geo =
+            load("a,2024-01-01,,1,1,\na,2024-01-08,1,1,1,1\nb,2024-01-01,1,1,1,1\nb,2024-01-08,1,1,1,1\n");
+        assert!(one_geo.contains("KPI has missing"), "{one_geo}");
         let missing = load("a,2024-01-01,1,1,1,1\na,2024-01-08,1,1,1,1\nb,2024-01-01,1,1,1,1\n");
         assert!(missing.contains("no row for b, 2024-01-08"), "{missing}");
         let uneven = load("a,2024-01-01,1,1,1,1\na,2024-01-08,1,1,1,1\na,2024-01-16,1,1,1,1\n");
