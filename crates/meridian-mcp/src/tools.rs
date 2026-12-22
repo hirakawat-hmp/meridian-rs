@@ -297,7 +297,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Turns the results of experiments on a paid channel, such as a geo holdout or a lift test, into a prior on its ROI. It changes nothing: put the prior into roi_m of the spec. Older and shorter experiments, and those at other levels of spend, count less",
+        description = "Turns the results of experiments on a paid channel, such as a geo holdout or a lift test, into a prior on its ROI. It changes nothing: put the prior into roi_m of the spec, at the place of the channel, with the default for the others, since a single prior counts for all channels. Older and shorter experiments, and those at other levels of spend, count less",
         annotations(read_only_hint = true)
     )]
     fn prior_from_experiments(&self, Parameters(args): Parameters<PriorFromExperiments>) -> CallToolResult {
