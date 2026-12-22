@@ -53,7 +53,7 @@ Claude Desktopでは、次の4つのスキルも入れると、分析の進め�
 - `meridian-budget-optimization.zip`: 予算の配分
 - `meridian-doc-consultant.zip`: 本家の資料にもとづく質問への回答
 
-サイドバーの「Plugins」→「Add」→「Upload plugin」から、ZIPのまま1つずつアップロードします。サイドバーが「Customize」の場合は、「Customize」→「Skills」→「+」→「+ Create skill」→「Upload a skill」です。設定の「Capabilities」で、コードの実行とファイルの作成を有効にしておく必要があります([公式の手順](https://support.claude.com/en/articles/12512180-use-skills-in-claude))。
+サイドバーの「Plugins」→「Add」→「Upload plugin」から、ZIPのまま1つずつアップロードします。サイドバーが「Customize」の場合は、「Customize」→「Skills」→「+」→「+ Create skill」→「Upload a skill」です。設定の「Capabilities」で、コードの実行とファイルの作成を有効にしておく必要があります([公式の手順](https://support.claude.com/en/articles/12512180-use-skills-in-claude))。TeamとEnterpriseでは、管理者が組織の設定の「Plugins & skills」で有効にします。
 
 入れたら、Claudeに「管理画面を開いて」「このCSVで広告の効果を分析して」のように頼みます。
 
@@ -63,11 +63,11 @@ Claude Desktopでは、次の4つのスキルも入れると、分析の進め�
 ## 本家との一致と速さ
 
 - 対数密度、勾配、分析、最適化、EDAの結果を、本家2.3.0の出力と自動テストで照合しています
-- 学習後のROIの平均も、本家のサンプルデータ8種類で比べました。差は最大約1%で、乱数によるずれの範囲です
-- 学習の速さは、20地域×156週の地域別モデルで本家の81〜178倍、8種類の全体では13〜178倍でした。データとCPUによって変わります
+- 学習後のROIの平均も、本家のサンプルデータの8つのモデルで比べました。差は最大約1%で、乱数によるずれの範囲です
+- 学習の速さは、20地域×156週の地域別モデルで本家の81〜178倍、8つのモデル全体では13〜178倍でした。データとCPUによって変わります
 - 学習中の最大メモリは9〜80MBで、本家は1.5〜2.0GBでした
 
-| サンプルデータ | こちら | 本家 | 倍率 |
+| モデル | こちら | 本家 | 倍率 |
 |---|---:|---:|---:|
 | 全国 | 0.7秒 | 33秒 | 41〜56倍 |
 | 全国、リーチと頻度 | 1.1秒 | 45秒 | 42〜44倍 |
@@ -78,7 +78,7 @@ Claude Desktopでは、次の4つのスキルも入れると、分析の進め�
 | 地域別、検索量が統制変数 | 21秒 | 25分 | 63〜74倍 |
 | 地域別、フルファネル | 30秒 | 41分 | 63〜96倍 |
 
-<sub>[GitHub Actionsの標準のLinux環境](https://github.com/hirakawat-hmp/meridian-rs/actions/runs/51074003852)(4スレッド)で、乱数を変えて3回ずつ測りました。時間とメモリは中央値、倍率は3回の幅です。どちらもCPUだけを使い、4チェーン、準備1,000回、保存4,000回、倍精度です。GPUで動かした本家とは比べていません。本家は2.3.0(JAX 0.12.2)で、時間にはJAXのコンパイルを、メモリにはPythonとJAXの読み込みを含みます。検索量を統制変数にしたモデルとフルファネルでは、1回の学習から得られる実質的なサンプル数(最小ESS)が、本家の5〜7割と少なめです。[変更前の版も含めた計測](https://github.com/hirakawat-hmp/meridian-rs/actions/runs/51037238365)もあります。</sub>
+<sub>[GitHub Actionsの標準のLinux環境](https://github.com/hirakawat-hmp/meridian-rs/actions/runs/51074003852)(4スレッド)で、乱数を変えて3回ずつ測りました。時間とメモリは中央値、倍率は3回の幅です。どちらもCPUだけを使い、4チェーン、準備1,000回、保存4,000回、倍精度です。GPUで動かした本家とは比べていません。本家は2.3.0(JAX 0.12.2)で、時間にはJAXのコンパイルを、メモリにはPythonとJAXの読み込みを含みます。オーガニックメディアの2つは、値引きなどの施策の列を外して比べました。検索量を統制変数にしたモデルとフルファネルでは、1回の学習から得られる実質的なサンプル数(最小ESS)が、本家の5〜7割と少なめです。[変更前の版も含めた計測](https://github.com/hirakawat-hmp/meridian-rs/actions/runs/51037238365)もあります。</sub>
 
 本家の機能のうち、保存形式の読み書きなど、Python環境向けのものには対応しません。一覧は [UPSTREAM.md](UPSTREAM.md) にあります。
 
