@@ -10,7 +10,7 @@ If the documentation recommends one of these, say that it is not available here.
 
 *   `CalibrationBuilder`. The result of an experiment can still be set by hand as
     a prior on the ROI, with `roi_calibration` for its dates.
-*   Budgets with new data, such as future unit costs, or over several models
+*   Budgets over several models
 *   Meridian GeoX, Scenario Planner in Looker Studio, and loading models saved
     by the Python package
 
@@ -47,6 +47,9 @@ If the documentation recommends one of these, say that it is not available here.
     `changepoints` have the prior type that `paid_prior_types` gives them. The
     `changepoint_effect` of a budget is `changing_effect`, the same for all
     channels.
+*   `new_data` is a CSV file here, `plan_path` of `optimize_budget`. It is only for
+    paid channels: the baseline and the total outcome of future dates are not
+    forecast.
 *   `n_adapt` and `n_burnin` are one number here, `n_tune`. Defaults: 4 chains,
     1,000 draws to tune, 1,000 to keep.
 *   Channels with reach and frequency share the prior fields of the others: what

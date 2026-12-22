@@ -1,10 +1,12 @@
 //! Checks analysis and optimization against Meridian 2.3.0. See `reference/analysis.py`.
 
 use meridian::analysis::{Analyzer, ChangingEffect, OrganicMetrics, PaidMetrics, Scenario, Scope, Stat};
+use meridian::data::Channel;
 use meridian::health::{Check, Status, review};
 use meridian::holdout::{HeldOutPeriod, Holdout};
 use meridian::model::{MediaEffects, Model, ModelSpec, PriorType};
 use meridian::optimize::{Goal, Optimization, Options, optimize};
+use meridian::plan::Plan;
 use meridian::prior::Prior;
 use meridian::sample::ChainDraws;
 use meridian::transform::{Decay, Knots};
@@ -300,6 +302,50 @@ fn changepoints_match_meridian() {
         let options = Options { effect, scope: scope.clone(), ..Default::default() };
         check_budget(key, &optimize(&a, &options).unwrap(), &expected["effects"][key]);
     }
+}
+
+/// The reference's `plan`.
+#[test]
+fn plan_matches_meridian() {
+    let expected = &reference()["plan"];
+    let changes = changepoints(&[("Channel1", &["2023-01-02"])]);
+    let spec = ModelSpec { knots: Knots::Count(10), changepoints: changes, ..Default::default() };
+    let data = load_frequency(false);
+    let model = Model::new(&data, &spec).unwrap();
+    let draws = chains(&model, &expected["draws"][0]);
+    let part = |x: &[f64], scale: f64| -> Vec<f64> {
+        x.chunks(data.times.len()).flat_map(|geo| geo[40..60].iter().map(move |x| x * scale)).collect()
+    };
+    let scales = [(1.5, 1.2), (0.5, 0.6), (1.0, 1.1), (2.0, 1.5)];
+    let plan = Plan {
+        times: serde_json::from_value(expected["times"].clone()).unwrap(),
+        channels: (data.channels.iter().zip(scales))
+            .map(|(c, (media, spend))| Channel {
+                name: c.name.clone(),
+                media: part(&c.media, media),
+                frequency: c.frequency.as_ref().map(|f| part(f, 0.8)),
+                spend: part(&c.spend, spend),
+            })
+            .collect(),
+        revenue_per_kpi: data.revenue_per_kpi.as_ref().map(|r| part(r, 1.1)),
+    };
+    let a = Analyzer::new(&model, &draws).unwrap();
+    let best = Options {
+        scope: Scope { start: Some(plan.times[4].clone()), ..Default::default() },
+        plan: Some(plan),
+        ..Default::default()
+    };
+    let planned = Options {
+        goal: Goal::FixedBudget(Some(1e5)),
+        scope: Scope { geos: Some(vec!["Geo3".into(), "Geo17".into()]), ..Default::default() },
+        optimize_frequency: false,
+        ..best.clone()
+    };
+    for (key, options) in [("best_frequency", &best), ("planned_frequency", &planned)] {
+        check_budget(key, &optimize(&a, options).unwrap(), &expected["optimize"][key]);
+    }
+    let history = Options { effect: ChangingEffect::History, ..best };
+    assert!(optimize(&a, &history).unwrap_err().to_string().contains("no effect of the past"));
 }
 
 #[test]

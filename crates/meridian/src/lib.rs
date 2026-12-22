@@ -12,6 +12,7 @@ pub mod holdout;
 mod knots;
 pub mod model;
 pub mod optimize;
+pub mod plan;
 pub mod prior;
 pub mod sample;
 pub mod transform;

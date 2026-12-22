@@ -46,7 +46,20 @@ A bound without `channel` is for all channels that have none of their own.
     and `target_mroi`.
 *   **`bounds`**: how far spend may move, as a fraction. Defaults to 0.3 both
     ways for a budget, and to 1 for a target.
-*   **`period`**: `start` and `end`, inclusive, as yyyy-mm-dd.
+*   **`plan_path`**: only in `optimize_budget`. A CSV with one row per date to
+    come, or per geo and date, with the column names of the dataset. Dates must
+    be as far apart as in the dataset.
+    *   Each paid channel needs its media or its spend. With one of them, the
+        other follows from the past average cost. With both, they set a new unit
+        cost. Write 0 for a channel that does not run.
+    *   Without a geo column, media and spend are split by population. Left out,
+        frequency and revenue per KPI are the past averages.
+    *   Other columns are ignored: the forecast is of the outcome that the paid
+        channels add, not of the total.
+    *   The effect of media before the first date is left out, and so is what
+        the plan brings after its last date.
+*   **`period`**: `start` and `end`, inclusive, as yyyy-mm-dd. Of the plan, if
+    there is one.
 *   **`geos`**: a list of names. The budget is split over the channels within
     these geos together, not between geos.
 *   **`changing_effect`**: only for models with `changepoints`. `"latest"`, the
@@ -61,5 +74,6 @@ A bound without `channel` is for all channels that have none of their own.
 
 *   `before` and `after`: by channel and in total, `spend`,
     `incremental_outcome`, `roi`, `mroi` and more. Spend is rounded to the steps
-    of the search, so `before` can differ slightly from the past spend.
+    of the search, so `before` can differ slightly from the past spend. With a
+    plan, `before` is its forecast.
 *   `frequency`: the frequency given to each channel, or null.

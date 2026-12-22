@@ -432,7 +432,7 @@ fn natural_key(name: &str) -> Vec<(bool, u64, &[u8])> {
 
 /// Dates must be `yyyy-mm-dd`, ascending and evenly spaced. Like Meridian, this
 /// accepts calendar months, quarters and years as even.
-fn check_dates(dates: &[String]) -> Result<()> {
+pub(crate) fn check_dates(dates: &[String]) -> Result<()> {
     let days = dates
         .iter()
         .map(|d| day_number(d).ok_or_else(|| format!("`{d}` is not a yyyy-mm-dd date")))
