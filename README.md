@@ -1,17 +1,66 @@
-# meridian-rs
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/images/header-dark.svg">
+  <img alt="meridian-rs: PCの中だけで動くマーケティング・ミックス・モデリング。Google MeridianをRustで書き直した、非公式の実装" src=".github/images/header-light.svg" width="100%">
+</picture>
 
-[Google Meridian](https://github.com/google/meridian) 2.3.0 をRustで書き直し、MCPサーバーとして提供するためのリポジトリです。
+[![CI](https://github.com/hirakawat-hmp/meridian-rs/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/hirakawat-hmp/meridian-rs/actions/workflows/ci.yml)
+[![最新リリース](https://img.shields.io/github/v/release/hirakawat-hmp/meridian-rs?label=release&color=1a1a1a)](https://github.com/hirakawat-hmp/meridian-rs/releases/latest)
+[![対応OS](https://img.shields.io/badge/OS-macOS%20%7C%20Windows-1a1a1a)](https://github.com/hirakawat-hmp/meridian-rs/releases/latest)
+[![ライセンス](https://img.shields.io/github/license/hirakawat-hmp/meridian-rs?color=1a1a1a)](LICENSE)
+
+*An unofficial Rust rewrite of [Google Meridian](https://github.com/google/meridian) (marketing mix modeling) as a local MCP server. Reports and the dashboard are in Japanese.*
+
+Claudeに頼むだけで、CSVの確認、学習、予算の最適化、レポート作成までを進められるMCPサーバーです。サーバーは外部と通信せず、CSVと学習したモデルはPCの中に置いたままにします。ただし、Claudeが読んだCSVの一部、集計、結果は、会話の一部としてClaudeに送られます。
 
 個人が作っている非公式の実装です。Googleの公式版ではなく、Googleによる承認や支援も受けていません。
 
-## MCPサーバー
+## できること
 
-`crates/meridian-mcp` は、PCの中だけで動くstdioのMCPサーバーです。外部とは通信しません。
+- **データの確認**: CSVの列の対応、外れ値、相関などを学習の前に調べる
+- **学習**: 全国・地域別、リーチと頻度、オーガニックメディア、フルファネルのモデルに対応する
+- **予算の最適化**: 総額を固定した配分と、目標ROIからの逆算
+- **レポート**: ネットにつながらなくても開けるHTMLと、文字や図形を編集できるPowerPointを、同じ内容で作る
+- **管理画面**: 学習の進み具合を見て、広告費をスライダーで動かして見込みを比べる
 
-```sh
-cargo build --release
-claude mcp add meridian -e MERIDIAN_DATA_DIR=<CSVのあるフォルダ> -- "$PWD/target/release/meridian-mcp"
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/images/report-dark.png">
+  <img alt="広告費と増えた売上を、チャネルごとに90%区間つきで示したレポート" src=".github/images/report-light.png" width="100%">
+</picture>
+
+<p align="center"><sub>学習結果のレポート。本家のサンプルデータで作成</sub></p>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/images/scenario-dark.png">
+  <img alt="チャネルごとの広告費をスライダーで動かし、売上の見込みを比べる画面" src=".github/images/scenario-light.png" width="100%">
+</picture>
+
+<p align="center"><sub>シナリオプランナー。▲はおすすめの配分。本家のサンプルデータで作成</sub></p>
+
+## はじめかた
+
+[Releases](https://github.com/hirakawat-hmp/meridian-rs/releases/latest) から、使うものを1つダウンロードします。どちらもMac(Apple SiliconとIntel)とWindowsに対応します。
+
+| 使う場所 | ファイル | 入れ方 |
+|---|---|---|
+| Claude Desktopのチャット | `meridian-mcp.mcpb` | 設定の「拡張機能」→「詳細設定」→「拡張機能をインストール…」 |
+| Claude Code | `meridian-mcp-plugin.zip` | `claude --plugin-dir meridian-mcp-plugin.zip`。分析の進め方をまとめたスキルも入る |
+
+入れたら、Claudeに「管理画面を開いて」「このCSVで広告の効果を分析して」のように頼みます。
+
+> [!NOTE]
+> 実行ファイルに署名がないため、OSに警告されたり、起動を止められたりすることがあります。Windowsでは自動テストだけを通していて、実機のClaude Desktopでは未確認です。
+
+## 本家との一致と速さ
+
+- 対数密度、勾配、分析、最適化、EDAの結果を、本家2.3.0の出力と自動テストで照合しています
+- 学習後のROIなどの分布も、全国と地域別のサンプルデータで本家と比べ、乱数によるずれの範囲に収まることを確かめました
+- 40地域×156週、有料4チャネルのサンプルデータの学習は32.1秒でした。同じMacで、本家は459.9秒でした
+
+<sub>Mac(M1 Pro)のCPUで、どちらも4チェーン、保存は1チェーン1,000回。準備の計算は、本家が1,500回、こちらが1,000回と、本家のほうが500回多い設定です。1回ずつ別の時に測った値なので、目安です。</sub>
+
+本家の機能のうち、ROIの較正期間、ホールドアウト、非メディア施策などには未対応です。一覧は [UPSTREAM.md](UPSTREAM.md) にあります。
+
+## 使い方の詳細
 
 - ツール: `find_csv`、`preview_file`、`register_dataset`、`run_eda`、`fit_model`、`get_run`、`cancel_run`、`get_results`、`optimize_budget`、`create_report`、`create_eda_report`、`open_dashboard`、`list_items`
 - レポートは2種類。学習の結果(`create_report`)と、学習前のデータ確認(`create_eda_report`)。どちらも、ネットにつながらなくても開ける1つのHTMLと、同じページのPowerPointを作る
@@ -24,11 +73,20 @@ claude mcp add meridian -e MERIDIAN_DATA_DIR=<CSVのあるフォルダ> -- "$PWD
 - 管理画面は、Claudeに「管理画面を開いて」と頼むとブラウザで開く。プロジェクト、学習の進み具合と中止、レポートを見られ、CSVを置ける。このPCの中だけで動き(`127.0.0.1:47800`、ふさがっていれば別の番号)、Claudeを閉じても続き、30分使わなければ終わる
 - 管理画面のモデルの「シナリオを試す」で、チャネルごとの広告費をスライダーで動かし、増分成果とROIの見込みを90%区間つきで見られる。条件はURLに残る
 - 管理画面にログインはない。同じPCのほかのプログラムや利用者からは開ける
-- Windowsでは未確認
 
-## プラグイン
+## 開発
 
-本家のスキル4つをこのMCPのツールに合わせて直したもの(変更点は [UPSTREAM.md](UPSTREAM.md))と、MCPサーバーを1つのファイルにまとめます。
+```sh
+cargo build --release
+claude mcp add meridian -e MERIDIAN_DATA_DIR=<CSVのあるフォルダ> -- "$PWD/target/release/meridian-mcp"
+```
+
+- `crates/meridian-mcp`: PCの中だけで動くstdioのMCPサーバー、レポート、管理画面
+- `crates/meridian`: 学習エンジン。ファイルやOSに依存しないライブラリ
+- `plugin`: 本家のスキル4つをこのMCPのツールに合わせて直したものと、配布用のファイルを作るスクリプト
+
+<details>
+<summary>配布用のファイルを作る</summary>
 
 ```sh
 cargo build --release
@@ -40,11 +98,11 @@ claude --plugin-dir target/dist/meridian-mcp-plugin.zip
 - `target/dist/meridian-mcp.mcpb`: Claude Desktopのチャット用。MCPサーバーだけが入る。プラグインのアップロード画面では選べないので、設定の「拡張機能」→「詳細設定」→「拡張機能をインストール…」から入れる。Macで、管理画面を開くところまで確認済み(学習とレポートは未確認)
 - 手元で作ると、そのPCのOSとCPU用になる。`package.sh` に渡すフォルダに `meridian-mcp` と `meridian-mcp.exe` の両方を置くと、1つでMacとWindowsの両方に対応する
 - `v` で始まるタグをプッシュすると、GitHub ActionsがMac(Apple SiliconとIntel)とWindowsのビルドをまとめてReleasesに載せる(`release.yml`)。Actionsの画面から手動で動かすと、Releasesには載せず、ビルドとまとめるところまでを確かめる
-- 署名はない。ほかのPCでは、OSに止められるおそれがある
 
-## 学習エンジン(段階2: フルファネルまで)
+</details>
 
-`crates/meridian` はファイルやOSに依存しないライブラリです。
+<details>
+<summary>学習エンジンの構成と、本家との比較のやり直し方</summary>
 
 - `data` / `model` / `sample`: CSVの読み込み、全国・地域別モデル、有料・オーガニックメディア、リーチと頻度、アドストック、Hill(チャネルごとに無効化可)、ノット、ROI事前分布、NUTSによる学習
 - `analysis`: 貢献度、ROI、限界ROI、CPIK、ベースライン、反応曲線、最適頻度
@@ -60,7 +118,7 @@ cargo run --release --example fit national     # サンプルデータで学習�
 cargo run --release --example funnel           # 本家のフルファネルのノートブックと同じ分析と最適化
 ```
 
-## 本家との比較
+### 本家との比較
 
 `crates/meridian/reference` で実行します。
 
@@ -74,6 +132,8 @@ MERIDIAN_BACKEND=jax uv run --python 3.12 --with google-meridian==2.3.0 eda.py
 uv run --python 3.12 --with google-meridian==2.3.0 posterior.py national
 ```
 
+</details>
+
 ## ライセンス
 
-[Apache License 2.0](LICENSE)。本家のスキルを直して含んでいます(Copyright The Meridian Authors、変更点は [UPSTREAM.md](UPSTREAM.md))。テスト用のCSVは本家のサンプルデータを写したものです([出典](crates/meridian/tests/data/README.md))。
+[Apache License 2.0](LICENSE)。本家のスキルを直して含んでいます(Copyright The Meridian Authors、変更点は [UPSTREAM.md](UPSTREAM.md))。テスト用のCSVは本家のサンプルデータを写したものです([出典](crates/meridian/tests/data/README.md))。配布する実行ファイルには、使っているライブラリのライセンス一覧(`THIRD_PARTY_LICENSES.txt`)を同梱しています。
