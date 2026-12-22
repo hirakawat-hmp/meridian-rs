@@ -91,7 +91,7 @@ dates still count.
     treatment drives over its baseline. It may be negative.
 *   `paid_prior_types` chooses the field that counts. It takes one type for all
     paid channels, or one per channel. The fields still have one prior for all or
-    one per paid channel, and those of the other types are ignored.
+    one per paid channel. A field that no channel's type uses is an error.
 
     | Type | Field | The prior is about |
     | :--- | :--- | :--- |

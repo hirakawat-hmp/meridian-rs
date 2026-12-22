@@ -157,7 +157,7 @@ pub fn review(analyzer: &Analyzer) -> Result<Health> {
         checks.push(shift);
     }
     let mut inconsistent = None;
-    if model.has_custom_roi_prior && !with_roi.is_empty() {
+    if model.has_custom_roi_prior {
         let result = by_channel(Check::RoiConsistency, &with_roi, &|m| {
             let quantile = |p| model.roi_prior(m)?.quantile(p);
             let (low, high) = (quantile(ROI_PRIOR_RANGE.0), quantile(ROI_PRIOR_RANGE.1));

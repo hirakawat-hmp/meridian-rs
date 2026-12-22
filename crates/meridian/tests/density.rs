@@ -227,6 +227,13 @@ fn rejects_prior_types_that_do_not_fit() {
         s.priors.mroi_m = Some(vec![Prior::Normal { mean: 1.0, sd: 1.0 }]);
     });
     assert!(negative.contains("`mroi_m` is invalid or outside its range"), "{negative}");
+    // Without its type, a prior would do nothing.
+    let unused = error(true, &|s| s.priors.mroi_m = Some(vec![Prior::LogNormal { mu: 1.0, sigma: 0.5 }]));
+    assert!(unused.contains("`mroi_m` is set, but the prior types do not use it"), "{unused}");
+    let mut spec = ModelSpec::default();
+    spec.priors.beta_om = vec![Prior::HalfNormal { sd: 1.0 }];
+    let unused = Model::new(&load_funnel(2), &spec).err().unwrap().to_string();
+    assert!(unused.contains("`beta_om` is set"), "{unused}");
     let spec = ModelSpec { organic_prior_types: vec![roi], ..Default::default() };
     let organic = Model::new(&load_funnel(2), &spec).err().unwrap().to_string();
     assert!(organic.contains("only for paid channels"), "{organic}");

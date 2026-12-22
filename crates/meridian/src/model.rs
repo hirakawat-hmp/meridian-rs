@@ -433,6 +433,12 @@ impl Model {
                 .into());
             }
         }
+        use PriorType::{Coefficient, Contribution};
+        let default = Priors::default();
+        let has_custom_roi_prior = p.roi_m.as_ref().is_some_and(|roi| {
+            let mut by_channel = paid_types.iter().zip(roi.iter().cycle());
+            by_channel.any(|(t, prior)| *t == PriorType::Roi && *prior != DEFAULT_ROI)
+        });
         let default_roi = [default_roi_prior(data, &spend)];
         let roi = p.roi_m.as_deref().unwrap_or(&default_roi);
         let mroi = p.mroi_m.as_deref().unwrap_or(&[Prior::LogNormal { mu: 0.0, sigma: 0.5 }]);
@@ -461,26 +467,41 @@ impl Model {
             paid_types,
             effect_range,
             &[
-                (PriorType::Roi, "roi_m", roi),
-                (PriorType::Mroi, "mroi_m", mroi),
-                (PriorType::Contribution, "contribution_m", &p.contribution_m),
-                (PriorType::Coefficient, "beta_m", &p.beta_m),
+                (PriorType::Roi, "roi_m", roi, p.roi_m.is_some()),
+                (PriorType::Mroi, "mroi_m", mroi, p.mroi_m.is_some()),
+                (
+                    Contribution,
+                    "contribution_m",
+                    &p.contribution_m,
+                    p.contribution_m != default.contribution_m,
+                ),
+                (Coefficient, "beta_m", &p.beta_m, p.beta_m != default.beta_m),
             ],
         )?;
         let organic_effects = priors_by_type(
             organic_types,
             effect_range,
             &[
-                (PriorType::Contribution, "contribution_om", &p.contribution_om),
-                (PriorType::Coefficient, "beta_om", &p.beta_om),
+                (
+                    Contribution,
+                    "contribution_om",
+                    &p.contribution_om,
+                    p.contribution_om != default.contribution_om,
+                ),
+                (Coefficient, "beta_om", &p.beta_om, p.beta_om != default.beta_om),
             ],
         )?;
         let treatment_effects = priors_by_type(
             treatment_types,
             any,
             &[
-                (PriorType::Contribution, "contribution_n", &p.contribution_n),
-                (PriorType::Coefficient, "gamma_n", &p.gamma_n),
+                (
+                    Contribution,
+                    "contribution_n",
+                    &p.contribution_n,
+                    p.contribution_n != default.contribution_n,
+                ),
+                (Coefficient, "gamma_n", &p.gamma_n, p.gamma_n != default.gamma_n),
             ],
         )?;
         // In the order of `PARAMETERS`: priors, number of elements, allowed range.
@@ -542,7 +563,7 @@ impl Model {
             outcome_scale,
             effect_unit,
             priors,
-            has_custom_roi_prior: spec.priors.roi_m.iter().flatten().any(|p| *p != DEFAULT_ROI),
+            has_custom_roi_prior,
             free,
             offsets,
         })
@@ -1133,14 +1154,21 @@ fn checked_priors(
 }
 
 /// For each element, the prior that is for its type. `range` is not for coefficients.
+/// The last value of `priors` is whether they were set.
 fn priors_by_type(
     types: &[PriorType],
     range: (f64, f64),
-    priors: &[(PriorType, &str, &[Prior])],
+    priors: &[(PriorType, &str, &[Prior], bool)],
 ) -> Result<Vec<Prior>> {
+    if let Some((_, name, ..)) = priors.iter().find(|p| p.3 && !types.is_empty() && !types.contains(&p.0)) {
+        return Err(format!(
+            "`{name}` is set, but the prior types do not use it: change them, or leave it out"
+        )
+        .into());
+    }
     let of = |(i, t): (usize, &PriorType)| {
         let of_type = priors.iter().find(|p| p.0 == *t);
-        let (_, name, priors) =
+        let (_, name, priors, _) =
             of_type.ok_or("`roi` and `mroi` priors are only for paid channels, which have spend")?;
         let any = (f64::NEG_INFINITY, f64::INFINITY);
         let range = if *t == PriorType::Coefficient { any } else { range };
