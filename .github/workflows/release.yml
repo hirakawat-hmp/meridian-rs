@@ -51,6 +51,7 @@ jobs:
           path: binaries
           merge-multiple: true
       - run: plugin/package.sh binaries
+      - run: ls -l target/dist/meridian-*
       - run: unzip -l target/dist/meridian-mcp.mcpb
       - name: タグとCargo.tomlのバージョンが同じか確かめる
         if: github.ref_type == 'tag'
