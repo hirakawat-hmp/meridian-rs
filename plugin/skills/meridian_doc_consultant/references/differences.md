@@ -8,8 +8,8 @@ its priors and its results follow Meridian. How to use it differs.
 
 If the documentation recommends one of these, say that it is not available here.
 
-*   ROI calibration period, holdout data, and `CalibrationBuilder`. The result of
-    an experiment can still be set by hand as a prior on the ROI.
+*   ROI calibration period, and `CalibrationBuilder`. The result of an experiment
+    can still be set by hand as a prior on the ROI.
 *   Choosing the number of knots automatically
 *   Media effects that change over time (`changepoints`)
 *   Priors on the marginal ROI, the contribution of paid media, or the
@@ -38,6 +38,8 @@ If the documentation recommends one of these, say that it is not available here.
 
 *   `non_media_baseline_values` is `treatment_baselines` here, and
     `population_scaled_non_media_channels` is `population_scaled_treatments`.
+*   `holdout` takes `random` or `periods`. With `geos`, a period is a
+    `GeoHoldoutSpec`, without them a `DateRange`.
 *   `n_adapt` and `n_burnin` are one number here, `n_tune`. Defaults: 4 chains,
     1,000 draws to tune, 1,000 to keep.
 *   Channels with reach and frequency share the prior fields of the others: what

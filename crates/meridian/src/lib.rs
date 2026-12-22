@@ -8,6 +8,7 @@ pub mod analysis;
 pub mod data;
 pub mod eda;
 pub mod health;
+pub mod holdout;
 pub mod model;
 pub mod optimize;
 pub mod prior;

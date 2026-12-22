@@ -26,7 +26,7 @@
 
 - 時変のメディア効果(`ModelSpec.changepoints`、2.3.0で追加)
 - 複数モデルの予算最適化(`MultiModelBudgetOptimizer`、2.3.0で追加)
-- ROIの較正期間、ホールドアウト、較正実験
+- ROIの較正期間、較正実験
 - ノットの自動選択(AKS)
 - ROI以外の事前分布(有料媒体の限界ROI・寄与度・係数、費用のない媒体と非メディア施策の係数)
 - ベースラインの合計を負にしない設定(`allows_negative_aggregate_baseline`)

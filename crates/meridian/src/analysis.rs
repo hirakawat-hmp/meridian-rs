@@ -141,6 +141,24 @@ pub struct Accuracy {
 /// How close the mean expected outcome is to the actual one.
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct PredictiveAccuracy {
+    #[serde(flatten)]
+    pub all: Fit,
+    /// `None` for a model without a holdout.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub holdout: Option<HoldoutFit>,
+}
+
+/// NaN without any data in scope.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct HoldoutFit {
+    /// On the data of the fit.
+    pub train: Fit,
+    /// On the data held out from it.
+    pub test: Fit,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct Fit {
     /// Over each geo and date.
     pub geo: Accuracy,
     /// Over the dates, for the total of the geos.
@@ -492,11 +510,23 @@ impl<'a> Analyzer<'a> {
             }
         };
         let n_times = self.model.n_times;
+        let fit = |used: &dyn Fn(usize) -> bool| {
+            let used: Vec<bool> = selected.iter().enumerate().map(|(i, s)| *s && used(i)).collect();
+            let only = |x: &[f64]| -> Vec<f64> {
+                x.iter().zip(&used).map(|(x, used)| if *used { *x } else { 0.0 }).collect()
+            };
+            let (actual, expected) = (only(&actual), only(&expected));
+            Fit {
+                geo: accuracy(&actual, &expected, &|i| used[i]),
+                national: accuracy(&self.by_time(&actual), &self.by_time(&expected), &|t| {
+                    used.iter().skip(t).step_by(n_times).any(|s| *s)
+                }),
+            }
+        };
+        let holdout = self.model.held_out.as_ref();
         Ok(PredictiveAccuracy {
-            geo: accuracy(&actual, &expected, &|i| selected[i]),
-            national: accuracy(&self.by_time(&actual), &self.by_time(&expected), &|t| {
-                selected.iter().skip(t).step_by(n_times).any(|s| *s)
-            }),
+            all: fit(&|_| true),
+            holdout: holdout.map(|h| HoldoutFit { train: fit(&|i| !h[i]), test: fit(&|i| h[i]) }),
         })
     }
 

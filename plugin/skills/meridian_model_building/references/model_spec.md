@@ -33,7 +33,27 @@ default, so give only what differs.
 | `treatment_baselines` | `"min"` | The value of each non-media treatment that its effect is measured against: `{"discount_rate": {"value": 0}, "price": "max"}`. Set it if the lowest value is unusual, or is not the normal state. Per capita if the treatment is scaled by population. |
 | `media_effects` | `log_normal` | `normal` if a channel may have a negative effect in some geos. |
 | `unique_sigma_for_each_geo` | false | If the noise differs much between geos. |
+| `holdout` | none | To see how well the model predicts data it was not fitted to. Below. |
 | `priors` | Meridian's | Below. |
+
+## Holdout
+
+Leaves some of the KPI out of the fit. Media, controls and treatments of those
+dates still count.
+
+*   `{"random": {"ratio": 0.2, "balanced": true}}` holds out the same number of
+    dates in every geo, and with `balanced` about the same number of geos on
+    every date. `seed` gives another draw. This is the usual choice.
+*   `{"periods": [{"geos": ["Osaka"], "start": "2024-04-01", "end": "2024-06-24"}]}`
+    holds out given dates of the KPI data. Without `geos` all of them, without
+    `start` or `end` from the first or to the last date.
+*   Do not hold out long periods in all geos, or whole dates with a knot per
+    date: the baseline has nothing to go by there.
+*   `get_results`, kind `time_series`, has the accuracy on both parts. Use it to
+    compare specs with the same holdout. If the fit is much better on `train`
+    than on `test`, the model overfits: use fewer knots.
+*   Then fit the chosen spec again without the holdout, and take the results from
+    that model.
 
 ## Priors
 

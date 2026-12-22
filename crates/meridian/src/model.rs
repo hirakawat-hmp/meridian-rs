@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Result;
 use crate::data::{InputData, Media, Series, mean};
+use crate::holdout::Holdout;
 use crate::prior::Prior;
 use crate::sample::ChainDraws;
 use crate::transform::{
@@ -62,6 +63,8 @@ pub struct ModelSpec {
     pub population_scaled_treatments: Vec<String>,
     /// By non-media treatment. `min` for those left out.
     pub treatment_baselines: BTreeMap<String, TreatmentBaseline>,
+    /// KPI data to leave out of the fit, to see how well the model predicts it.
+    pub holdout: Option<Holdout>,
 }
 
 impl Default for ModelSpec {
@@ -79,6 +82,7 @@ impl Default for ModelSpec {
             population_scaled_controls: vec![],
             population_scaled_treatments: vec![],
             treatment_baselines: BTreeMap::new(),
+            holdout: None,
         }
     }
 }
@@ -210,6 +214,8 @@ pub struct Model {
     total_outcome: f64,
     /// `[geo][time]`
     kpi: Vec<f64>,
+    /// Whether each KPI value is left out of the likelihood, `[geo][time]`.
+    pub(crate) held_out: Option<Vec<bool>>,
     pub(crate) kpi_mean: f64,
     pub(crate) kpi_sd: f64,
     /// Outcome per unit of the scaled KPI, `[geo][time]`.
@@ -389,6 +395,7 @@ impl Model {
             treatments,
             total_outcome,
             kpi,
+            held_out: spec.holdout.as_ref().map(|h| h.mask(data)).transpose()?,
             kpi_mean,
             kpi_sd,
             outcome_scale,
@@ -492,10 +499,17 @@ impl Model {
             let precision = theta[s].powi(-2);
             let d = &mut d[g * n_times..][..n_times];
             d.iter_mut().zip(&self.kpi[g * n_times..]).for_each(|(d, y)| *d = y - *d);
+            let mut n = n_times as f64;
+            if let Some(held_out) = &self.held_out {
+                for (d, _) in d.iter_mut().zip(&held_out[g * n_times..]).filter(|(_, held_out)| **held_out) {
+                    *d = 0.0;
+                    n -= 1.0;
+                }
+            }
             let squares = dot(d, d);
             d.iter_mut().for_each(|d| *d *= precision);
-            lp -= 0.5 * squares * precision + n_times as f64 * theta[s].ln();
-            grad[s] += (squares * precision - n_times as f64) / theta[s];
+            lp -= 0.5 * squares * precision + n * theta[s].ln();
+            grad[s] += (squares * precision - n) / theta[s];
         }
 
         // Backward pass.

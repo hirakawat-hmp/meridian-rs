@@ -445,7 +445,12 @@ fn reports_on_awkward_data() {
         }
         let args = json!({ "project": "Demo", "path": path, "name": label.repeat(20), "mapping": mapping });
         let dataset_id = server.ok("register_dataset", args)["dataset_id"].clone();
-        let model = json!({ "knots": { "count": 4 }, "treatment_baselines": { "event": { "value": 0.5 } } });
+        let holdout = match geos {
+            1 => json!({ "periods": [{ "start": dates[50] }] }),
+            _ => json!({ "random": { "ratio": 0.2, "balanced": true } }),
+        };
+        let baselines = json!({ "event": { "value": 0.5 } });
+        let model = json!({ "knots": { "count": 4 }, "treatment_baselines": baselines, "holdout": holdout });
         let spec = json!({ "model": model });
         let args = json!({ "dataset_id": dataset_id, "spec": spec, "currency": "円" });
         let eda = server.ok("create_eda_report", args.clone());
@@ -458,6 +463,10 @@ fn reports_on_awkward_data() {
         let model_id = server.wait(&run_id)["model_id"].clone();
         let channels = server.ok("get_results", json!({ "model_id": model_id, "kind": "channels" }));
         assert_eq!(channels["treatments"][1]["channel"], "event", "{channels}");
+        let series = server.ok("get_results", json!({ "model_id": model_id, "kind": "time_series" }));
+        let accuracy = &series["accuracy"];
+        assert!(accuracy["holdout"]["test"]["geo"]["wmape"].is_number(), "{accuracy}");
+        assert!(accuracy["national"]["mape"].is_number(), "{accuracy}");
         let args = json!({ "model_id": model_id, "optimize": {}, "currency": "円" });
         let report = server.ok("create_report", args);
         assert!(std::fs::read(report["pptx_path"].as_str().unwrap()).unwrap().starts_with(b"PK"));

@@ -2,6 +2,7 @@
 
 use meridian::analysis::{Analyzer, OrganicMetrics, PaidMetrics, Scenario, Scope, Stat};
 use meridian::health::{Check, review};
+use meridian::holdout::{HeldOutPeriod, Holdout};
 use meridian::model::{MediaEffects, Model, ModelSpec};
 use meridian::optimize::{Goal, Options, optimize};
 use meridian::prior::Prior;
@@ -10,7 +11,7 @@ use meridian::transform::{Decay, Knots};
 use serde_json::Value;
 
 mod sample_data;
-use sample_data::{load, load_frequency, load_funnel, load_treatments, set_treatment_options};
+use sample_data::{holdout, load, load_frequency, load_funnel, load_treatments, set_treatment_options};
 
 const MEDIATOR: &str = "BrandedGQV_control";
 
@@ -181,8 +182,10 @@ fn check_health(a: &Analyzer, expected: &Value) {
     check("health score", &[health.score], &expected["score"]);
 
     let accuracy = a.predictive_accuracy(&Scope::default()).unwrap();
-    let ours = [accuracy.geo, accuracy.national].map(|a| [a.r_squared, a.mape, a.wmape]);
-    check("accuracy", ours.as_flattened(), &expected["accuracy"]);
+    let fits = std::iter::once(accuracy.all).chain(accuracy.holdout.iter().flat_map(|h| [h.train, h.test]));
+    let ours: Vec<f64> =
+        fits.flat_map(|f| [f.geo, f.national]).flat_map(|a| [a.r_squared, a.mape, a.wmape]).collect();
+    check("accuracy", &ours, &expected["accuracy"]);
     let series = a.time_series(&Scope::default()).unwrap();
     let ours: Vec<f64> =
         series.iter().flat_map(|p| [p.expected.mean, p.expected.ci_low, p.expected.ci_high]).collect();
@@ -268,6 +271,43 @@ fn treatments_match_meridian() {
     let scope = Scope { geos, start: date(0), end: date(1), ..Default::default() };
     let a = Analyzer::new(&model, &draws).unwrap();
     check_analysis("treatments", &a, &scope, expected);
+}
+
+#[test]
+fn holdout_matches_meridian() {
+    let expected = &reference()["holdout"];
+    let spec = ModelSpec { knots: Knots::Count(10), holdout: Some(holdout()), ..Default::default() };
+    let model = Model::new(&load(true, true, 0), &spec).unwrap();
+    let draws = chains(&model, &expected["draws"][0]);
+    check_health(&Analyzer::new(&model, &draws).unwrap(), &expected["health"]);
+}
+
+#[test]
+fn rejects_a_holdout_that_does_not_fit() {
+    let data = load(true, true, 0);
+    let error = |holdout| {
+        let spec = ModelSpec { holdout: Some(holdout), ..Default::default() };
+        Model::new(&data, &spec).err().unwrap().to_string()
+    };
+    let period = |geo: Option<&str>, start: Option<&str>, end: Option<&str>| {
+        let geos = geo.map(|g| vec![g.to_string()]);
+        Holdout::Periods(vec![HeldOutPeriod { geos, start: start.map(Into::into), end: end.map(Into::into) }])
+    };
+    let random = |ratio| Holdout::Random { ratio, seed: 0, balanced: false };
+    for (holdout, message) in [
+        (Holdout::Periods(vec![]), "no periods"),
+        (period(None, None, None), "nothing to fit"),
+        (period(Some("Geo99"), None, None), "`Geo99`"),
+        // Between two dates of the data.
+        (period(None, Some("2021-03-02"), None), "`2021-03-02`"),
+        (period(None, Some("2021-08-30"), Some("2021-03-01")), "ends before it starts"),
+        (random(0.001), "holds out nothing"),
+        (random(1.0), "between 0 and 1"),
+        (random(f64::NAN), "between 0 and 1"),
+    ] {
+        let error = error(holdout);
+        assert!(error.contains(message), "{error}");
+    }
 }
 
 #[test]

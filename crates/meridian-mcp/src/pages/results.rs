@@ -69,14 +69,28 @@ struct Day {
 }
 
 #[derive(Deserialize)]
-struct Fit {
+struct Gap {
     #[serde(deserialize_with = "number")]
     mape: f64,
+    #[serde(deserialize_with = "number")]
+    wmape: f64,
+}
+
+#[derive(Deserialize)]
+struct Fit {
+    geo: Gap,
+}
+
+#[derive(Deserialize)]
+struct Holdout {
+    train: Fit,
+    test: Fit,
 }
 
 #[derive(Deserialize)]
 struct Accuracy {
-    national: Fit,
+    national: Gap,
+    holdout: Option<Holdout>,
 }
 
 #[derive(Deserialize)]
@@ -552,7 +566,9 @@ fn health(d: &Data, w: &Words, out: &mut Vec<Page>) {
             "review" => 1,
             _ => 2,
         });
-        let rows = checks.iter().map(|c| check_row(c, w)).collect();
+        let spec = if i == 0 { &d.spec["model"] } else { &d.spec["full_funnel"]["model"] };
+        let has_holdout = !spec["holdout"].is_null();
+        let rows = checks.iter().map(|c| check_row(c, has_holdout, w)).collect();
         let columns = [
             ("確認", 160.0, false),
             ("判定", 100.0, false),
@@ -574,7 +590,7 @@ fn health(d: &Data, w: &Words, out: &mut Vec<Page>) {
     }
 }
 
-fn check_row(c: &Check, w: &Words) -> Vec<String> {
+fn check_row(c: &Check, has_holdout: bool, w: &Words) -> Vec<String> {
     let value = |f: fn(f64) -> String| c.value.map_or("計算できない".into(), f);
     let (name, result, limit, meaning) = match c.check.as_str() {
         "convergence" => (
@@ -594,6 +610,12 @@ fn check_row(c: &Check, w: &Words) -> Vec<String> {
             value(|v| format!("p値 {}", decimals(v, 3))),
             "0.05以上",
             "成果の合計を再現できているか",
+        ),
+        "goodness_of_fit" if has_holdout => (
+            "当てはまり",
+            value(|v| format!("R²の最小 {}", decimals(v, 2))),
+            "0より大きい",
+            "学習に使ったデータと外したデータの、両方に合うか",
         ),
         "goodness_of_fit" => (
             "当てはまり",
@@ -644,7 +666,14 @@ fn accuracy(d: &Data, w: &Words) -> Page {
     let series = &d.time_series;
     let days = &series.dates;
     let every = w.every();
-    let title = format!("推定と実績のずれは、{every}の平均で{}", percent(series.accuracy.national.mape, 1));
+    let title = match &series.accuracy.holdout {
+        Some(h) => format!(
+            "学習から外したデータでのずれは{}、使ったデータでは{}",
+            percent(h.test.geo.wmape, 1),
+            percent(h.train.geo.wmape, 1)
+        ),
+        None => format!("推定と実績のずれは、{every}の平均で{}", percent(series.accuracy.national.mape, 1)),
+    };
     let max = days.iter().map(|d| d.actual.max(d.expected.mean)).fold(0.0, f64::max).max(f64::MIN_POSITIVE);
     let (by, unit) = match max {
         1e10.. => (1e8, "億"),
@@ -698,7 +727,10 @@ fn accuracy(d: &Data, w: &Words) -> Page {
         page.add(text(1138.0, actual.min(model + 24.0) + up, 94.0, "実績").bold().color(Color::Sub));
         page.add(text(1138.0, model.min(actual + 24.0) + down, 94.0, "モデル").bold().color(Color::Red));
     }
-    let loose = if sections(d, w).1 {
+    let loose = if series.accuracy.holdout.is_some() {
+        let each = if w.geos > 1 { format!("地域と{every}") } else { every.to_string() };
+        format!("ずれは、{each}ごとの差の合計を、実績の合計で割った値。")
+    } else if sections(d, w).1 {
         format!(
             "時間の区切りが{every}ごとにあるので、全国の合計は合いやすい。ずれの小ささは、予測の正しさを示さない。"
         )
@@ -1492,7 +1524,7 @@ fn settings(d: &Data, w: &Words, out: &mut Vec<Page>) {
         _ if model["adstock_decay"][0] == "binomial" => "二項で減衰",
         _ => "等比で減衰",
     };
-    let rows = vec![
+    let mut rows = vec![
         vec!["ROIの事前分布".into(), prior(&model["priors"]["roi_m"], w.revenue)],
         vec!["効果が続く期間".into(), format!("最長{}{}（{decay}）", model["max_lag"], w.every())],
         vec!["時間の区切り".into(), knots],
@@ -1510,6 +1542,16 @@ fn settings(d: &Data, w: &Words, out: &mut Vec<Page>) {
         vec!["対象の期間".into(), w.period()],
         vec!["エンジン".into(), d.engine.clone()],
     ];
+    let holdout = &model["holdout"];
+    if !holdout.is_null() {
+        let what = match (holdout["random"]["ratio"].as_f64(), holdout["periods"].as_array()) {
+            (Some(ratio), _) => {
+                format!("{}（無作為に選択、種 {}）", percent(ratio, 0), holdout["random"]["seed"])
+            }
+            (_, periods) => format!("指定した期間{}件", periods.map_or(0, Vec::len)),
+        };
+        rows.insert(3, vec!["学習から外した分".into(), what]);
+    }
     let columns = [("レポートでの名前", 230.0, false), ("CSVの列", 330.0, false)];
     let tables = Table::new(LEFT, 136.0, &columns, w.columns()).pages(48.0, 500.0);
     let n = tables.len();

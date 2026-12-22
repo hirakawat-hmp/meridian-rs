@@ -112,7 +112,8 @@ pub enum ResultKind {
     /// ROI by channel, split into the effect through the brand metric and the rest, and the
     /// effect on that metric.
     FullFunnel,
-    /// Actual and expected outcome by date, and the accuracy.
+    /// Actual and expected outcome by date, and the accuracy. With a holdout, also the accuracy
+    /// on the data of the fit (`train`) and on the data held out from it (`test`).
     TimeSeries,
     /// Convergence and plausibility. Always of all dates.
     Health,
