@@ -167,10 +167,14 @@ def fit_meridian(task_path, out_path):
     for name, rf in [
         *((f"{p}_m", f"{p}_rf") for p in ["roi", "alpha", "ec", "slope", "eta"]),
         *((f"{p}_om", None) for p in ["contribution", "alpha", "ec", "slope", "eta"]),
-        *((p, None) for p in ["gamma_c", "xi_c", "sigma", "tau_g_excl_baseline", "knot_values"])]:
+        *((p, None) for p in ["gamma_c", "xi_c", "sigma", "knot_values"])]:
       parts = [np.asarray(posterior[p]).reshape(4, 1000, -1) for p in [name, rf] if p in posterior]
       if parts:
         stage["draws"][name] = np.concatenate(parts, axis=-1).tolist()
+    if mmm.n_geos > 1:
+      # The baseline geo, which is always 0, is not a parameter of the Rust model.
+      tau = np.delete(np.asarray(posterior["tau_g"]), mmm.model_context.baseline_geo_idx, axis=-1)
+      stage["draws"]["tau_g_excl_baseline"] = tau.tolist()
   with open(out_path, "w") as f:
     json.dump({"loaded_mb": loaded, "peak_mb": peak, "stages": stages}, f)
 
