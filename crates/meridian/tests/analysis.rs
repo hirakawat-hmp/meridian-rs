@@ -1,6 +1,6 @@
 //! Checks analysis and optimization against Meridian 2.3.0. See `reference/analysis.py`.
 
-use meridian::analysis::{Analyzer, PaidMetrics, Scope, Stat};
+use meridian::analysis::{Analyzer, PaidMetrics, Scenario, Scope, Stat};
 use meridian::model::{MediaEffects, Model, ModelSpec};
 use meridian::optimize::{Goal, Options, optimize};
 use meridian::prior::Prior;
@@ -9,7 +9,7 @@ use meridian::transform::{Decay, Knots};
 use serde_json::Value;
 
 mod sample_data;
-use sample_data::{load, load_funnel};
+use sample_data::{load, load_frequency, load_funnel};
 
 const MEDIATOR: &str = "BrandedGQV_control";
 
@@ -58,7 +58,7 @@ fn list(stats: impl IntoIterator<Item = Stat>) -> Vec<f64> {
 fn check_analysis(name: &str, a: &Analyzer, scope: &Scope, expected: &Value) {
     let nan = Stat { mean: f64::NAN, median: f64::NAN, ci_low: f64::NAN, ci_high: f64::NAN };
     let n_paid = expected["paid"]["roi"].as_array().unwrap().len() - 1;
-    let paid = a.paid_metrics(scope, &vec![1.0; n_paid]).unwrap();
+    let paid = a.paid_metrics(scope, &vec![Scenario::default(); n_paid]).unwrap();
     let stat = |key: &str, f: &dyn Fn(&PaidMetrics) -> Option<Stat>| {
         let ours = list(paid.iter().map(|p| f(p).unwrap_or(nan)));
         check(&format!("{name} {key}"), &ours, &expected["paid"][key]);
@@ -167,7 +167,7 @@ fn single_model_matches_meridian() {
         adstock_decay: vec![Decay::Geometric, Decay::Binomial, Decay::Geometric, Decay::Binomial],
         ..Default::default()
     };
-    spec.priors.slope_m = vec![Prior::LogNormal { mu: 0.2, sigma: 0.4 }];
+    spec.priors.slope_m = Some(vec![Prior::LogNormal { mu: 0.2, sigma: 0.4 }]);
     let model = Model::new(&load(true, true, 5), &spec).unwrap();
     let draws = chains(&model, &expected["draws"][0]);
     let date = |i: usize| expected["times"][i].as_str().map(String::from);
@@ -179,6 +179,35 @@ fn single_model_matches_meridian() {
         confidence_level: 0.8,
     };
     check_analysis("single", &Analyzer::new(&model, &draws).unwrap(), &scope, expected);
+}
+
+#[test]
+fn frequency_matches_meridian() {
+    let expected = &reference()["frequency"];
+    let spec = ModelSpec { knots: Knots::Count(10), ..Default::default() };
+    let model = Model::new(&load_frequency(false), &spec).unwrap();
+    let draws = chains(&model, &expected["draws"][0]);
+    let a = Analyzer::new(&model, &draws).unwrap();
+    let scope = Scope::default();
+    check_analysis("frequency", &a, &scope, expected);
+
+    let expected = &expected["optimal_frequency"];
+    let curves = a.frequency_curves(&scope, None).unwrap();
+    assert_eq!(curves.len(), 1);
+    let (curve, best) = (&curves[0], &curves[0].at_optimal);
+    check("optimal frequency", &[curve.optimal], &expected["optimal_frequency"]);
+    check("frequencies", &curve.points.iter().map(|p| p.0).collect::<Vec<_>>(), &expected["frequency"]);
+    for (key, stats) in [
+        ("roi", curve.points.iter().map(|p| p.1).collect()),
+        ("optimized_incremental_outcome", vec![best.incremental_outcome]),
+        ("optimized_effectiveness", vec![best.effectiveness.unwrap()]),
+        ("optimized_roi", vec![best.roi]),
+        ("optimized_mroi_by_reach", vec![best.mroi.unwrap()]),
+        ("optimized_mroi_by_frequency", vec![curve.mroi_by_frequency]),
+        ("optimized_cpik", vec![best.cpik]),
+    ] {
+        check(key, &list(stats), &expected[key]);
+    }
 }
 
 #[test]

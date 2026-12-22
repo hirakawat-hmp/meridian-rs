@@ -4,7 +4,7 @@
 use std::ops::Range;
 
 use crate::Result;
-use crate::data::{InputData, mean};
+use crate::data::{InputData, Media, mean};
 use crate::prior::Prior;
 use crate::transform::{
     Decay, KnotWeight, Knots, adstock, adstock_back, decay_weights, hill, hill_grad, hill_slope_grad,
@@ -23,6 +23,7 @@ pub struct ModelSpec {
     pub priors: Priors,
     /// Ignored in a national model, which has a single coefficient per channel.
     pub media_effects: MediaEffects,
+    /// Always so for channels with a frequency, whose Hill applies to the frequency.
     pub hill_before_adstock: bool,
     pub max_lag: usize,
     /// Ignored in a national model.
@@ -62,15 +63,17 @@ pub struct Priors {
     pub tau_g_excl_baseline: Vec<Prior>,
     pub sigma: Vec<Prior>,
     pub alpha_m: Vec<Prior>,
-    pub ec_m: Vec<Prior>,
-    pub slope_m: Vec<Prior>,
+    /// `None` for this, the slope and those of organic media is Meridian's default,
+    /// which differs for channels with a frequency.
+    pub ec_m: Option<Vec<Prior>>,
+    pub slope_m: Option<Vec<Prior>>,
     pub eta_m: Vec<Prior>,
     /// `None` is `LogNormal(0.2, 0.9)`. If revenue per KPI is unknown, it is
     /// instead a prior under which all media drive 40% ± 20% of the KPI.
     pub roi_m: Option<Vec<Prior>>,
     pub alpha_om: Vec<Prior>,
-    pub ec_om: Vec<Prior>,
-    pub slope_om: Vec<Prior>,
+    pub ec_om: Option<Vec<Prior>>,
+    pub slope_om: Option<Vec<Prior>>,
     pub eta_om: Vec<Prior>,
     /// Share of the total outcome that each organic channel drives.
     pub contribution_om: Vec<Prior>,
@@ -81,21 +84,19 @@ pub struct Priors {
 impl Default for Priors {
     fn default() -> Self {
         let alpha = vec![Prior::Uniform { low: 0.0, high: 1.0 }];
-        let ec = vec![Prior::TruncatedNormal { mean: 0.8, sd: 0.8, low: 0.1, high: 10.0 }];
-        let slope = vec![Prior::Fixed(1.0)];
         let eta = vec![Prior::HalfNormal { sd: 1.0 }];
         Priors {
             knot_values: vec![Prior::Normal { mean: 0.0, sd: 5.0 }],
             tau_g_excl_baseline: vec![Prior::Normal { mean: 0.0, sd: 5.0 }],
             sigma: vec![Prior::HalfNormal { sd: 5.0 }],
             alpha_m: alpha.clone(),
-            ec_m: ec.clone(),
-            slope_m: slope.clone(),
+            ec_m: None,
+            slope_m: None,
             eta_m: eta.clone(),
             roi_m: None,
             alpha_om: alpha,
-            ec_om: ec,
-            slope_om: slope,
+            ec_om: None,
+            slope_om: None,
             eta_om: eta,
             contribution_om: vec![Prior::Beta { a: 1.0, b: 99.0 }],
             gamma_c: vec![Prior::Normal { mean: 0.0, sd: 5.0 }],
@@ -151,7 +152,7 @@ pub struct Model {
     pub(crate) n_times: usize,
     pub(crate) n_media_times: usize,
     pub(crate) max_lag: usize,
-    pub(crate) hill_before_adstock: bool,
+    hill_before_adstock: bool,
     normal_effects: bool,
     baseline_geo: usize,
     knots: Vec<KnotWeight>,
@@ -208,9 +209,10 @@ impl Model {
         };
 
         let used = n_media_times.min(n_times + spec.max_lag);
-        for (name, media) in data.media() {
-            let unused = |geo: &[f64]| geo[n_media_times - used..].iter().all(|v| *v == 0.0);
-            if media.chunks(n_media_times).all(unused) {
+        for Media { name, units, frequency } in data.media() {
+            let has_effect =
+                |i: usize| i % n_media_times >= n_media_times - used && frequency.is_none_or(|f| f[i] > 0.0);
+            if !units.iter().enumerate().any(|(i, x)| *x > 0.0 && has_effect(i)) {
                 return Err(format!(
                     "media of `{name}` is 0 on every date that can affect the KPI; drop the channel"
                 )
@@ -231,8 +233,8 @@ impl Model {
         };
         let (media, media_scale): (Vec<Vec<f64>>, Vec<f64>) = data
             .media()
-            .map(|(_, media)| {
-                let mut scaled = per_capita(media);
+            .map(|m| {
+                let mut scaled = per_capita(m.units);
                 let median = median(scaled.iter().copied().filter(|v| *v != 0.0).collect());
                 scaled.iter_mut().for_each(|v| *v /= median);
                 (scaled, median)
@@ -284,6 +286,18 @@ impl Model {
         let deviation = if national { fixed_0 } else { [Prior::Normal { mean: 0.0, sd: 1.0 }] };
         let geo_only = |prior: &'_ [Prior]| if national { fixed_0.to_vec() } else { prior.to_vec() };
         let n_sigma = if spec.unique_sigma_for_each_geo { n_geos } else { 1 };
+        // Defaults for media and for frequency.
+        let ec = [
+            Prior::TruncatedNormal { mean: 0.8, sd: 0.8, low: 0.1, high: 10.0 },
+            Prior::ShiftedLogNormal { mu: 0.7, sigma: 0.4, shift: 0.1 },
+        ];
+        let slope = [Prior::Fixed(1.0), Prior::LogNormal { mu: 0.7, sigma: 0.4 }];
+        let mut paid: Vec<bool> = data.media().map(|m| m.frequency.is_some()).collect();
+        let organic = paid.split_off(n_paid);
+        let default_hill = |given: &Option<Vec<Prior>>, default: [Prior; 2], has_frequency: &[bool]| {
+            let by_channel = || has_frequency.iter().map(|f| default[usize::from(*f)]).collect();
+            given.clone().unwrap_or_else(by_channel)
+        };
         let any = (f64::NEG_INFINITY, f64::INFINITY);
         let positive = (0.0, f64::INFINITY);
         // Without variation between geos, both kinds of effects are the same model.
@@ -296,10 +310,10 @@ impl Model {
             (p.sigma.clone(), n_sigma, positive),
             (p.alpha_m.clone(), n_paid, (0.0, 1.0)),
             (p.alpha_om.clone(), n_organic, (0.0, 1.0)),
-            (p.ec_m.clone(), n_paid, positive),
-            (p.ec_om.clone(), n_organic, positive),
-            (p.slope_m.clone(), n_paid, positive),
-            (p.slope_om.clone(), n_organic, positive),
+            (default_hill(&p.ec_m, ec, &paid), n_paid, positive),
+            (default_hill(&p.ec_om, ec, &organic), n_organic, positive),
+            (default_hill(&p.slope_m, slope, &paid), n_paid, positive),
+            (default_hill(&p.slope_om, slope, &organic), n_organic, positive),
             (geo_only(&p.eta_m), n_paid, positive),
             (geo_only(&p.eta_om), n_organic, positive),
             (roi.to_vec(), n_paid, effect_range),
@@ -499,8 +513,24 @@ impl Model {
         (geo != self.baseline_geo).then(|| geo - usize::from(geo > self.baseline_geo))
     }
 
-    /// Adstock and Hill of channel `m`, in the model's order, for media `[geo][media_time]`.
-    pub(crate) fn transform(&self, m: usize, theta: &[f64], media: &[f64]) -> Transformed {
+    /// Whether Hill comes before adstock for channel `m`.
+    pub(crate) fn hill_first(&self, m: usize) -> bool {
+        self.hill_before_adstock || self.frequency(m).is_some()
+    }
+
+    pub(crate) fn frequency(&self, m: usize) -> Option<&[f64]> {
+        self.data.media().nth(m)?.frequency
+    }
+
+    /// Adstock and Hill of channel `m`, in its order, for media and frequency
+    /// `[geo][media_time]`.
+    pub(crate) fn transform(
+        &self,
+        m: usize,
+        theta: &[f64],
+        media: &[f64],
+        frequency: Option<&[f64]>,
+    ) -> Transformed {
         let (n_geos, n_times) = (self.n_geos, self.n_times);
         let (ec, slope) = (theta[self.offsets[EC] + m], theta[self.offsets[SLOPE] + m]);
         let (weights, d_weights) = self.decay_weights(m, theta, self.n_media_times);
@@ -514,8 +544,11 @@ impl Model {
         let saturated = |xs: &[f64]| -> Vec<f64> {
             if self.saturates[m] { xs.iter().map(|x| hill(*x, ec, slope)).collect() } else { xs.to_vec() }
         };
-        let (intermediate, output) = if self.hill_before_adstock {
-            let x = saturated(media);
+        let (intermediate, output) = if self.hill_first(m) {
+            let mut x = saturated(frequency.unwrap_or(media));
+            if frequency.is_some() {
+                x.iter_mut().zip(media).for_each(|(x, reach)| *x *= reach);
+            }
             let out = adstocked(&x);
             (x, out)
         } else {
@@ -543,7 +576,7 @@ impl Model {
     pub(crate) fn channel_forward(&self, m: usize, theta: &[f64]) -> ChannelPass {
         let (n_geos, n_times) = (self.n_geos, self.n_times);
         let at = |block: usize| theta[self.offsets[block] + m];
-        let transformed = self.transform(m, theta, &self.media[m]);
+        let transformed = self.transform(m, theta, &self.media[m], self.frequency(m));
 
         // The ROI or contribution fixes the total incremental outcome, which sets the coefficients.
         let outcome = at(EFFECT) * self.effect_unit[m];
@@ -629,7 +662,7 @@ impl Model {
             grad[self.offsets[SLOPE] + m] += d_slope;
         };
         let mut d_weights = vec![0.0; c.transformed.weights.len()];
-        if self.hill_before_adstock {
+        if self.hill_first(m) {
             let mut d_saturated = vec![0.0; c.transformed.intermediate.len()];
             for ((media, d_media), d_saturated) in c
                 .transformed
@@ -640,7 +673,12 @@ impl Model {
             {
                 adstock_back(media, &c.transformed.weights, d_media, &mut d_weights, Some(d_saturated));
             }
-            d_hill(&self.media[m], &mut d_saturated);
+            if let Some(frequency) = self.frequency(m) {
+                d_saturated.iter_mut().zip(&self.media[m]).for_each(|(d, reach)| *d *= reach);
+                d_hill(frequency, &mut d_saturated);
+            } else {
+                d_hill(&self.media[m], &mut d_saturated);
+            }
         } else {
             d_hill(&c.transformed.intermediate, &mut d_media);
             for (media, d_media) in self.media[m].chunks(self.n_media_times).zip(d_media.chunks(n_times)) {

@@ -6,9 +6,9 @@
 
 `crates/meridian` はファイルやOSに依存しないライブラリです。
 
-- `data` / `model` / `sample`: CSVの読み込み、全国・地域別モデル、有料・オーガニックメディア、アドストック、Hill(チャネルごとに無効化可)、ノット、ROI事前分布、NUTSによる学習
-- `analysis`: 貢献度、ROI、限界ROI、CPIK、ベースライン、反応曲線
-- `optimize`: 予算最適化(固定予算、目標ROI、目標限界ROI)
+- `data` / `model` / `sample`: CSVの読み込み、全国・地域別モデル、有料・オーガニックメディア、リーチと頻度、アドストック、Hill(チャネルごとに無効化可)、ノット、ROI事前分布、NUTSによる学習
+- `analysis`: 貢献度、ROI、限界ROI、CPIK、ベースライン、反応曲線、最適頻度
+- `optimize`: 予算最適化(固定予算、目標ROI、目標限界ROI)。頻度のあるチャネルは最適頻度に移す
 - フルファネル: `Analyzer::with_mediator` で指名検索などの中間指標のモデルをつなぐと、上の分析と最適化に間接効果が加わる。`roi_decomposition` と `adstock_decay` で間接効果とそれ以外に分けられる
 
 ```sh

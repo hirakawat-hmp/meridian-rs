@@ -6,7 +6,7 @@ use meridian::transform::{Decay, Knots};
 use serde_json::Value;
 
 mod sample_data;
-use sample_data::{CONTROLS, load, load_funnel};
+use sample_data::{CONTROLS, load, load_frequency, load_funnel};
 
 fn case(name: &str) -> Model {
     let mut spec = ModelSpec { knots: Knots::Count(10), ..Default::default() };
@@ -22,7 +22,7 @@ fn case(name: &str) -> Model {
         "geo_no_revenue" => data.1 = false,
         "geo_options" => {
             data.2 = 5;
-            spec.priors.slope_m = sampled_slope;
+            spec.priors.slope_m = Some(sampled_slope);
             spec.hill_before_adstock = true;
             spec.max_lag = 12;
             spec.unique_sigma_for_each_geo = true;
@@ -30,7 +30,7 @@ fn case(name: &str) -> Model {
             spec.adstock_decay = vec![Decay::Geometric, Decay::Binomial, Decay::Geometric, Decay::Binomial];
             spec.population_scaled_controls = vec![CONTROLS[1].into()];
         }
-        "geo_sampled_slope" => spec.priors.slope_m = sampled_slope,
+        "geo_sampled_slope" => spec.priors.slope_m = Some(sampled_slope),
         "organic" => return Model::new(&load_funnel(2), &spec).unwrap(),
         "organic_unsaturated" => {
             spec.media_effects = MediaEffects::Normal;
@@ -41,13 +41,24 @@ fn case(name: &str) -> Model {
             spec.population_scaled_controls = vec!["GenericGQV_control".into()];
             return Model::new(&load_funnel(2), &spec).unwrap();
         }
+        "frequency" => return Model::new(&load_frequency(false), &spec).unwrap(),
+        "organic_frequency" => {
+            spec.media_effects = MediaEffects::Normal;
+            spec.adstock_decay = vec![Decay::Binomial];
+            return Model::new(&load_frequency(true), &spec).unwrap();
+        }
+        "frequency_unsaturated" => {
+            spec.unsaturated_channels = vec!["Channel3".into()];
+            return Model::new(&load_frequency(false), &spec).unwrap();
+        }
         _ => panic!("unknown case {name}"),
     }
     Model::new(&load(data.0, data.1, data.2), &spec).unwrap()
 }
 
+/// NaN for the elements that are fixed.
 fn numbers(v: &Value) -> Vec<f64> {
-    v.as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect()
+    v.as_array().unwrap().iter().map(|v| v.as_f64().unwrap_or(f64::NAN)).collect()
 }
 
 #[test]
@@ -61,10 +72,11 @@ fn density_and_gradient_match_meridian() {
             // Starts with the fixed parameters in place.
             let mut theta = model.constrain(&vec![0.0; model.dim()]);
             let parameters = point["theta"].as_object().unwrap();
-            let sampled: usize = parameters.values().map(|v| v.as_array().unwrap().len()).sum();
+            let sampled: usize = parameters.values().flat_map(numbers).filter(|v| !v.is_nan()).count();
             assert_eq!(sampled, model.dim(), "{name}");
             for (parameter, values) in parameters {
-                theta[model.range(parameter).unwrap()].copy_from_slice(&numbers(values));
+                let elements = theta[model.range(parameter).unwrap()].iter_mut().zip(numbers(values));
+                elements.filter(|(_, v)| !v.is_nan()).for_each(|(x, v)| *x = v);
             }
             let mut grad = vec![0.0; model.n_params()];
             let lp = model.log_posterior(&theta, &mut grad);
@@ -78,7 +90,9 @@ fn density_and_gradient_match_meridian() {
             for (parameter, expected) in point["grad"].as_object().unwrap() {
                 let expected = numbers(expected);
                 let scale = expected.iter().fold(1.0, |a: f64, b| a.max(b.abs()));
-                for (a, b) in grad[model.range(parameter).unwrap()].iter().zip(&expected) {
+                for (a, b) in
+                    grad[model.range(parameter).unwrap()].iter().zip(&expected).filter(|(_, b)| !b.is_nan())
+                {
                     let error = (a - b).abs() / scale;
                     assert!(error < 1e-8, "{name}: gradient of {parameter} is {a}, expected {b}");
                 }
@@ -90,7 +104,7 @@ fn density_and_gradient_match_meridian() {
 /// Covers the map to the unbounded space, which the reference does not.
 #[test]
 fn unbounded_gradient_matches_finite_differences() {
-    for name in ["national", "geo_options", "organic"] {
+    for name in ["national", "geo_options", "organic", "organic_frequency"] {
         let model = case(name);
         let q: Vec<f64> = (0..model.dim()).map(|i| (i as f64 * 0.7).sin() * 0.5).collect();
         let mut grad = vec![0.0; q.len()];

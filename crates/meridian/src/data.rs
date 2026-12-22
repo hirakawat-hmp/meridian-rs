@@ -20,24 +20,43 @@ pub struct InputData {
     pub population: Vec<f64>,
     pub controls: Vec<Series>,
     pub channels: Vec<Channel>,
-    /// Media without spend, `[geo][media_time]`.
-    pub organic_media: Vec<Series>,
+    pub organic_media: Vec<OrganicChannel>,
 }
 
 #[derive(Debug, Clone)]
 pub struct Series {
     pub name: String,
-    /// `[geo][time]`, unless the field that holds it says otherwise.
+    /// `[geo][time]`
     pub values: Vec<f64>,
 }
 
 #[derive(Debug, Clone)]
 pub struct Channel {
     pub name: String,
-    /// `[geo][media_time]`
+    /// `[geo][media_time]`. Reach, if there is a frequency.
     pub media: Vec<f64>,
+    /// Impressions per person reached, `[geo][media_time]`.
+    pub frequency: Option<Vec<f64>>,
     /// `[geo][time]`
     pub spend: Vec<f64>,
+}
+
+/// A channel without spend.
+#[derive(Debug, Clone)]
+pub struct OrganicChannel {
+    pub name: String,
+    /// `[geo][media_time]`. Reach, if there is a frequency.
+    pub media: Vec<f64>,
+    /// Impressions per person reached, `[geo][media_time]`.
+    pub frequency: Option<Vec<f64>>,
+}
+
+/// What paid and organic channels have in common.
+#[derive(Clone, Copy)]
+pub(crate) struct Media<'a> {
+    pub name: &'a str,
+    pub units: &'a [f64],
+    pub frequency: Option<&'a [f64]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,15 +77,24 @@ pub struct Columns {
     pub population: Option<String>,
     pub controls: Vec<String>,
     pub channels: Vec<ChannelColumns>,
-    /// Each is a channel of its own, named after its column.
-    pub organic_media: Vec<String>,
+    pub organic_media: Vec<OrganicColumns>,
 }
 
 #[derive(Debug, Clone)]
 pub struct ChannelColumns {
     pub name: String,
+    /// Reach, if there is a frequency.
     pub media: String,
+    pub frequency: Option<String>,
     pub spend: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct OrganicColumns {
+    pub name: String,
+    /// Reach, if there is a frequency.
+    pub media: String,
+    pub frequency: Option<String>,
 }
 
 impl InputData {
@@ -91,8 +119,12 @@ impl InputData {
         names.extend(columns.channels.iter().map(|c| c.spend.as_str()));
         let n_non_media = names.len();
         names.extend(columns.population.as_deref());
-        names.extend(columns.channels.iter().map(|c| c.media.as_str()));
-        names.extend(columns.organic_media.iter().map(String::as_str));
+        let paid = columns.channels.iter().map(|c| (&c.media, &c.frequency));
+        let organic = columns.organic_media.iter().map(|c| (&c.media, &c.frequency));
+        for (media, frequency) in paid.chain(organic) {
+            names.push(media);
+            names.extend(frequency.as_deref());
+        }
         let value_cols = names.iter().map(|n| index(n)).collect::<std::result::Result<Vec<_>, _>>()?;
 
         let mut geos = BTreeSet::new();
@@ -168,18 +200,27 @@ impl InputData {
                 let known = |geo: &[f64]| geo.iter().copied().filter(|v| !v.is_nan()).collect::<Vec<_>>();
                 p.chunks(media_times.len()).map(|geo| mean(&known(geo))).collect::<Vec<_>>()
             });
+        // Tuples are built in order, so media comes before frequency, as in `names`.
+        let mut media = |frequency: &Option<String>| -> Result<_> {
+            let units = series(next(), &media_times)?;
+            Ok((units, frequency.as_ref().map(|_| series(next(), &media_times)).transpose()?))
+        };
         let channels = columns
             .channels
             .iter()
             .zip(spend)
             .map(|(c, spend)| {
-                Ok(Channel { name: c.name.clone(), media: series(next(), &media_times)?, spend })
+                let (media, frequency) = media(&c.frequency)?;
+                Ok(Channel { name: c.name.clone(), media, frequency, spend })
             })
             .collect::<Result<Vec<_>>>()?;
         let organic_media = columns
             .organic_media
             .iter()
-            .map(|name| Ok(Series { name: name.clone(), values: series(next(), &media_times)? }))
+            .map(|c| {
+                let (media, frequency) = media(&c.frequency)?;
+                Ok(OrganicChannel { name: c.name.clone(), media, frequency })
+            })
             .collect::<Result<Vec<_>>>()?;
 
         let population = if geos.len() == 1 {
@@ -204,13 +245,18 @@ impl InputData {
 
     /// Names of the paid channels, then of the organic ones.
     pub fn channel_names(&self) -> Vec<&str> {
-        self.media().map(|(name, _)| name).collect()
+        self.media().map(|m| m.name).collect()
     }
 
-    /// Name and media of the paid channels, then of the organic ones.
-    pub(crate) fn media(&self) -> impl Iterator<Item = (&str, &Vec<f64>)> {
-        let paid = self.channels.iter().map(|c| (c.name.as_str(), &c.media));
-        paid.chain(self.organic_media.iter().map(|c| (c.name.as_str(), &c.values)))
+    /// The paid channels, then the organic ones.
+    pub(crate) fn media(&self) -> impl Iterator<Item = Media<'_>> {
+        let paid = self.channels.iter().map(|c| (&c.name, &c.media, &c.frequency));
+        let organic = self.organic_media.iter().map(|c| (&c.name, &c.media, &c.frequency));
+        paid.chain(organic).map(|(name, units, frequency)| Media {
+            name,
+            units,
+            frequency: frequency.as_deref(),
+        })
     }
 
     pub fn is_national(&self) -> bool {
@@ -265,9 +311,14 @@ impl InputData {
         for c in &self.controls {
             check(&format!("control `{}`", c.name), &c.values, n, f64::NEG_INFINITY)?;
         }
-        for (name, media) in self.media() {
-            check(&format!("media of `{name}`"), media, n_media, 0.0)?;
-            if media.iter().all(|v| *v == 0.0) {
+        for Media { name, units, frequency } in self.media() {
+            check(&format!("media of `{name}`"), units, n_media, 0.0)?;
+            let mut impressions = units.to_vec();
+            if let Some(frequency) = frequency {
+                check(&format!("frequency of `{name}`"), frequency, n_media, 0.0)?;
+                impressions.iter_mut().zip(frequency).for_each(|(i, f)| *i *= f);
+            }
+            if impressions.iter().all(|v| *v == 0.0) {
                 return Err(format!("media of `{name}` is 0 everywhere").into());
             }
         }
@@ -347,6 +398,7 @@ mod tests {
             channels: vec![ChannelColumns {
                 name: "tv".into(),
                 media: "tv".into(),
+                frequency: None,
                 spend: "tv_spend".into(),
             }],
             organic_media: vec![],

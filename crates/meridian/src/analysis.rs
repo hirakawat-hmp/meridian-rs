@@ -4,10 +4,10 @@
 use std::ops::Range;
 
 use crate::Result;
-use crate::data::mean;
+use crate::data::{Media, mean};
 use crate::model::{Model, dot};
 use crate::sample::ChainDraws;
-use crate::transform::{adstock, adstock_back};
+use crate::transform::{adstock, adstock_back, hill};
 
 /// Spend increase that marginal ROI is measured with.
 const MARGINAL_INCREASE: f64 = 0.01;
@@ -28,6 +28,22 @@ pub struct Scope {
 impl Default for Scope {
     fn default() -> Self {
         Scope { geos: None, start: None, end: None, use_kpi: false, confidence_level: 0.9 }
+    }
+}
+
+/// How much of a paid channel's media to run. The default is as in the past.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Scenario {
+    /// Scales past spend and impressions, at the same cost and with the same spread over
+    /// geos and dates.
+    pub multiplier: f64,
+    /// Impressions per person reached, everywhere the same. `None` is as in the past.
+    pub frequency: Option<f64>,
+}
+
+impl Default for Scenario {
+    fn default() -> Self {
+        Scenario { multiplier: 1.0, frequency: None }
     }
 }
 
@@ -100,6 +116,20 @@ pub struct Baseline {
     pub negative_probability: f64,
 }
 
+/// How the ROI of a channel depends on frequency, for the impressions of the past.
+#[derive(Debug, Clone)]
+pub struct FrequencyCurve {
+    pub channel: String,
+    /// Frequency and ROI.
+    pub points: Vec<(f64, Stat)>,
+    /// The frequency with the highest mean ROI.
+    pub optimal: f64,
+    pub at_optimal: PaidMetrics,
+    /// Marginal ROI of a higher frequency at the same reach. The one in `at_optimal` is
+    /// that of a higher reach.
+    pub mroi_by_frequency: Stat,
+}
+
 #[derive(Debug, Clone)]
 pub struct ResponseCurve {
     pub channel: String,
@@ -158,6 +188,9 @@ impl<'a> Analyzer<'a> {
             .position(|n| *n == name)
             .filter(|c| *c >= data.channels.len())
             .ok_or_else(|| format!("the mediator `{name}` must be an organic channel of the final model"))?;
+        if self.model.frequency(channel).is_some() {
+            return Err(format!("the mediator `{name}` cannot have a frequency").into());
+        }
         if self.model.saturates(channel) {
             return Err(format!("the mediator `{name}` must be in `unsaturated_channels`").into());
         }
@@ -180,19 +213,26 @@ impl<'a> Analyzer<'a> {
         Ok(self)
     }
 
-    /// All paid channels, then their total. `multipliers` scales the media and spend of each.
-    pub fn paid_metrics(&self, scope: &Scope, multipliers: &[f64]) -> Result<Vec<PaidMetrics>> {
+    /// All paid channels, then their total. Shares of the outcome
+    /// are of what is expected with the media of the past.
+    pub fn paid_metrics(&self, scope: &Scope, scenarios: &[Scenario]) -> Result<Vec<PaidMetrics>> {
         let data = &self.model.data;
         let n = data.channels.len();
-        if multipliers.len() != n || multipliers.iter().any(|m| !m.is_finite() || *m < 0.0) {
+        if scenarios.len() != n || scenarios.iter().any(|s| !s.multiplier.is_finite() || s.multiplier < 0.0) {
             return Err(format!("expected {n} multipliers of at least 0").into());
+        }
+        for (m, frequency) in scenarios.iter().enumerate().filter_map(|(m, s)| Some((m, s.frequency?))) {
+            if self.model.frequency(m).is_none() || !frequency.is_finite() || frequency <= 0.0 {
+                let name = &data.channels[m].name;
+                return Err(format!("`{name}` cannot run at a frequency of {frequency}").into());
+            }
         }
         let selected = self.selected(scope)?;
         let mut spend = self.spend(&selected);
         let mut impressions = self.impressions(&selected);
-        for (m, multiplier) in multipliers.iter().enumerate() {
-            spend[m] *= multiplier;
-            impressions[m] *= multiplier;
+        for (m, scenario) in scenarios.iter().enumerate() {
+            spend[m] *= scenario.multiplier;
+            impressions[m] *= scenario.multiplier;
         }
         impressions.truncate(n);
         let expected = self.mean_expected_outcome(scope)?;
@@ -201,11 +241,12 @@ impl<'a> Analyzer<'a> {
         let outcomes = |scope: &Scope| -> Result<Vec<Vec<(f64, f64)>>> {
             let weights = self.weights(scope)?;
             Ok(self.per_draw(|i| {
-                let one = |(paths, m): (Paths, &f64)| {
-                    let outcome = paths.outcome(*m);
-                    (outcome, paths.outcome(m * (1.0 + MARGINAL_INCREASE)) - outcome)
+                let one = |(paths, s): (Paths, &Scenario)| {
+                    let outcome = paths.outcome(*s);
+                    let more = Scenario { multiplier: s.multiplier * (1.0 + MARGINAL_INCREASE), ..*s };
+                    (outcome, paths.outcome(more) - outcome)
                 };
-                self.paid_paths(i, &weights).into_iter().zip(multipliers).map(one).collect()
+                self.paid_paths(i, &weights).into_iter().zip(scenarios).map(one).collect()
             }))
         };
         let outcome = outcomes(scope)?;
@@ -252,7 +293,8 @@ impl<'a> Analyzer<'a> {
         let expected = self.mean_expected_outcome(scope)?;
         let rows = self.model.data.organic_media.iter().enumerate().map(|(i, c)| {
             let m = n_paid + i;
-            let draws = self.per_draw(|i| path(self.model, self.draws[i], m, &weights).outcome(1.0));
+            let draws =
+                self.per_draw(|i| path(self.model, self.draws[i], m, &weights).outcome(Scenario::default()));
             let stat =
                 |divisor: f64| Stat::new(draws.iter().map(|d| d / divisor).collect(), scope.confidence_level);
             OrganicMetrics {
@@ -287,7 +329,12 @@ impl<'a> Analyzer<'a> {
         let spend = self.spend(&self.selected(scope)?);
         // [draw][channel][multiplier]
         let outcomes = self.per_draw(|i| {
-            let curve = |p: &Paths| multipliers.iter().map(|m| p.outcome(*m)).collect::<Vec<_>>();
+            let curve = |p: &Paths| {
+                multipliers
+                    .iter()
+                    .map(|m| p.outcome(Scenario { multiplier: *m, frequency: None }))
+                    .collect::<Vec<_>>()
+            };
             self.paid_paths(i, &weights).iter().map(curve).collect::<Vec<_>>()
         });
         let curve = |(m, spend): (usize, &f64)| ResponseCurve {
@@ -304,12 +351,67 @@ impl<'a> Analyzer<'a> {
         Ok(spend.iter().enumerate().map(curve).collect())
     }
 
+    /// The best frequency of each paid channel that has one, out of `grid`. By default the
+    /// grid goes from 1 to the highest frequency in the data in steps of 0.1.
+    pub fn frequency_curves(&self, scope: &Scope, grid: Option<&[f64]>) -> Result<Vec<FrequencyCurve>> {
+        let weights = self.weights(scope)?;
+        let spend = self.spend(&self.selected(scope)?);
+        let with_frequency = (0..spend.len()).filter_map(|m| Some((m, self.model.frequency(m)?)));
+        let highest = with_frequency.clone().flat_map(|(_, f)| f).fold(0.0, |a: f64, f| a.max(*f));
+        let grid = match grid {
+            Some(grid) => grid.to_vec(),
+            None => {
+                let n_steps = ((highest - 1.0) / 0.1).ceil().max(1.0) as usize;
+                (0..n_steps).map(|i| 1.0 + i as f64 * 0.1).collect()
+            }
+        };
+        if grid.is_empty() || grid.iter().any(|f| !f.is_finite() || *f <= 0.0) {
+            return Err("frequencies must be greater than 0".into());
+        }
+        let channels: Vec<usize> = with_frequency.map(|(m, _)| m).collect();
+        // [draw], each the paths of the paid channels.
+        let paths = self.per_draw(|i| self.paid_paths(i, &weights));
+        let roi = |m: usize, scenario: Scenario, less: Scenario, spend: f64| {
+            let draw = |p: &Vec<Paths>| (p[m].outcome(scenario) - p[m].outcome(less)) / spend;
+            Stat::new(paths.iter().map(draw).collect(), scope.confidence_level)
+        };
+        let nothing = Scenario { multiplier: 0.0, frequency: None };
+        let at = |frequency: f64| Scenario { multiplier: 1.0, frequency: Some(frequency) };
+        let mut scenarios = vec![Scenario::default(); spend.len()];
+        let mut curves = vec![];
+        for &m in &channels {
+            let points: Vec<_> = grid.iter().map(|&f| (f, roi(m, at(f), nothing, spend[m]))).collect();
+            let best = points.iter().copied().reduce(|a, b| if b.1.mean > a.1.mean { b } else { a });
+            let (optimal, _) = best.ok_or("the grid is empty")?;
+            scenarios[m] = at(optimal);
+            curves.push((m, points, optimal));
+        }
+        let metrics = self.paid_metrics(scope, &scenarios)?;
+        let curve = |(m, points, optimal): (usize, Vec<(f64, Stat)>, f64)| {
+            // The same reach at a higher frequency has more impressions.
+            let more = Scenario {
+                multiplier: 1.0 + MARGINAL_INCREASE,
+                frequency: Some(optimal * (1.0 + MARGINAL_INCREASE)),
+            };
+            FrequencyCurve {
+                channel: self.model.data.channels[m].name.clone(),
+                points,
+                optimal,
+                at_optimal: metrics[m].clone(),
+                mroi_by_frequency: roi(m, more, at(optimal), spend[m] * MARGINAL_INCREASE),
+            }
+        };
+        Ok(curves.into_iter().map(curve).collect())
+    }
+
     /// ROI of each paid channel, split into its effect through the mediators and the rest.
     pub fn roi_decomposition(&self, scope: &Scope) -> Result<Vec<Decomposition>> {
         let weights = self.weights(scope)?;
         let spend = self.spend(&self.selected(scope)?);
         let effects = self.per_draw(|i| {
-            let split = |p: &Paths| (p.indirect_outcome(1.0), p.remaining.outcome(1.0));
+            let split = |p: &Paths| {
+                (p.indirect_outcome(Scenario::default()), p.remaining.outcome(Scenario::default()))
+            };
             self.paid_paths(i, &weights).iter().map(split).collect::<Vec<_>>()
         });
         let rows = self.model.data.channels.iter().zip(spend).enumerate().map(|(m, (c, spend))| {
@@ -336,7 +438,12 @@ impl<'a> Analyzer<'a> {
         // The scaled KPI of a model, `[geo][time]`.
         let effect = |model: &Model, theta: &[f64], m: usize| -> Vec<f64> {
             let beta = model.channel_forward(m, theta).beta;
-            let out = model.transform(m, theta, &pulse(model, m)).output;
+            // Reach varies, at the average frequency.
+            let frequency = model.frequency(m).map(|f| {
+                let geos = f.chunks(model.n_media_times);
+                geos.flat_map(|f| vec![mean(f); f.len()]).collect::<Vec<_>>()
+            });
+            let out = model.transform(m, theta, &pulse(model, m), frequency.as_deref()).output;
             out.iter().enumerate().map(|(i, x)| x * beta[i / model.n_times]).collect()
         };
         let by_lag = |kpi: &[f64]| -> Vec<f64> {
@@ -371,10 +478,10 @@ impl<'a> Analyzer<'a> {
         rows.collect()
     }
 
-    /// Mean incremental outcome of each paid channel at each of its `multipliers`.
-    pub(crate) fn mean_outcomes(&self, scope: &Scope, multipliers: &[Vec<f64>]) -> Result<Vec<Vec<f64>>> {
+    /// Mean incremental outcome of each paid channel in each of its `scenarios`.
+    pub(crate) fn mean_outcomes(&self, scope: &Scope, scenarios: &[Vec<Scenario>]) -> Result<Vec<Vec<f64>>> {
         let weights = self.weights(scope)?;
-        let zero = || multipliers.iter().map(|m| vec![0.0; m.len()]).collect::<Vec<_>>();
+        let zero = || scenarios.iter().map(|s| vec![0.0; s.len()]).collect::<Vec<_>>();
         let add = |sum: &mut [Vec<f64>], more: &[Vec<f64>], scale: f64| {
             for (sum, more) in sum.iter_mut().flatten().zip(more.iter().flatten()) {
                 *sum += more * scale;
@@ -383,10 +490,10 @@ impl<'a> Analyzer<'a> {
         let sums = parallel(self.draws.len(), |range| {
             let mut sum = zero();
             for i in range {
-                for ((sum, paths), multipliers) in
-                    sum.iter_mut().zip(self.paid_paths(i, &weights)).zip(multipliers)
+                for ((sum, paths), scenarios) in
+                    sum.iter_mut().zip(self.paid_paths(i, &weights)).zip(scenarios)
                 {
-                    sum.iter_mut().zip(multipliers).for_each(|(s, m)| *s += paths.outcome(*m));
+                    sum.iter_mut().zip(scenarios).for_each(|(sum, s)| *sum += paths.outcome(*s));
                 }
             }
             sum
@@ -433,11 +540,14 @@ impl<'a> Analyzer<'a> {
     fn impressions(&self, selected: &[bool]) -> Vec<f64> {
         let model = self.model;
         let first = model.n_media_times - model.n_times;
-        let total = |media: &[f64]| {
-            let geos = media.chunks(model.n_media_times).zip(selected.chunks(model.n_times));
-            geos.flat_map(|(x, s)| x[first..].iter().zip(s)).filter(|(_, s)| **s).map(|(x, _)| x).sum()
+        let total = |media: Media| -> f64 {
+            let at = |(i, _): (usize, _)| {
+                let i = i / model.n_times * model.n_media_times + first + i % model.n_times;
+                media.units[i] * media.frequency.map_or(1.0, |f| f[i])
+            };
+            selected.iter().enumerate().filter(|(_, s)| **s).map(at).sum()
         };
-        model.data.media().map(|(_, media)| total(media)).collect()
+        model.data.media().map(total).collect()
     }
 
     /// Outcome in scope per unit of the scaled KPI, `[geo][time]`.
@@ -541,7 +651,7 @@ fn expected_outcome(model: &Model, theta: &[f64], weights: &[f64], includes: imp
     let fixed: f64 =
         model.expected_without_media(theta).iter().zip(weights).map(|(y, w)| w * (y + center)).sum();
     let channels = (0..model.media.len()).filter(|m| includes(*m));
-    fixed + channels.map(|m| path(model, theta, m, weights).outcome(1.0)).sum::<f64>()
+    fixed + channels.map(|m| path(model, theta, m, weights).outcome(Scenario::default())).sum::<f64>()
 }
 
 /// Weights of the input of an adstock, given those of its output times `coefficients` by geo.
@@ -569,12 +679,12 @@ struct Paths {
 }
 
 impl Paths {
-    fn indirect_outcome(&self, multiplier: f64) -> f64 {
-        self.indirect.iter().map(|p| p.outcome(multiplier)).sum()
+    fn indirect_outcome(&self, scenario: Scenario) -> f64 {
+        self.indirect.iter().map(|p| p.outcome(scenario)).sum()
     }
 
-    fn outcome(&self, multiplier: f64) -> f64 {
-        self.remaining.outcome(multiplier) + self.indirect_outcome(multiplier)
+    fn outcome(&self, scenario: Scenario) -> f64 {
+        self.remaining.outcome(scenario) + self.indirect_outcome(scenario)
     }
 }
 
@@ -582,14 +692,25 @@ impl Paths {
 /// `sum(w * k^s * x / (k^s * x + ec))`, or `k * sum(w * x)` if linear.
 enum Path {
     Linear(f64),
-    Saturating { x: Vec<f64>, w: Vec<f64>, ec: f64, slope: f64 },
+    /// Linear in reach. Impressions at another frequency reach `impressions / frequency`.
+    Frequency {
+        past: f64,
+        per_saturation: f64,
+        hill: Option<(f64, f64)>,
+    },
+    Saturating {
+        x: Vec<f64>,
+        w: Vec<f64>,
+        ec: f64,
+        slope: f64,
+    },
 }
 
 fn path(model: &Model, theta: &[f64], m: usize, weights: &[f64]) -> Path {
     let pass = model.channel_forward(m, theta);
     let n_times = model.n_times;
     // The input of the last step that is not linear, and its weights.
-    let (x, w) = if model.hill_before_adstock {
+    let (x, w) = if model.hill_first(m) {
         let (decay, _) = model.decay_weights(m, theta, model.n_media_times);
         let w = pull_through_adstock(weights, n_times, model.n_media_times, &decay, &pass.beta);
         (&model.media[m], w)
@@ -597,6 +718,14 @@ fn path(model: &Model, theta: &[f64], m: usize, weights: &[f64]) -> Path {
         let w = weights.iter().enumerate().map(|(i, w)| w * pass.beta[i / n_times]).collect();
         (&pass.transformed.intermediate, w)
     };
+    if let Some(frequency) = model.frequency(m) {
+        let impressions: Vec<f64> = x.iter().zip(frequency).map(|(reach, f)| reach * f).collect();
+        return Path::Frequency {
+            past: dot(&pass.transformed.intermediate, &w),
+            per_saturation: dot(&impressions, &w),
+            hill: model.hill_parameters(m, theta),
+        };
+    }
     match model.hill_parameters(m, theta) {
         None => Path::Linear(dot(x, &w)),
         Some((ec, slope)) => {
@@ -609,13 +738,20 @@ fn path(model: &Model, theta: &[f64], m: usize, weights: &[f64]) -> Path {
 }
 
 impl Path {
-    fn outcome(&self, multiplier: f64) -> f64 {
+    fn outcome(&self, Scenario { multiplier, frequency }: Scenario) -> f64 {
         const LANES: usize = 8;
         if multiplier == 0.0 {
             return 0.0;
         }
         match self {
             Path::Linear(total) => multiplier * total,
+            Path::Frequency { past, per_saturation, hill: parameters } => match frequency {
+                None => multiplier * past,
+                Some(f) => {
+                    let saturation = parameters.map_or(f, |(ec, slope)| hill(f, ec, slope));
+                    multiplier * per_saturation * saturation / f
+                }
+            },
             Path::Saturating { x, w, ec, slope } => {
                 let ec = ec / if *slope == 1.0 { multiplier } else { multiplier.powf(*slope) };
                 // Separate sums let the compiler use SIMD; the optimizer spends its time here.

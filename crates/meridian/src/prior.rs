@@ -16,6 +16,12 @@ pub enum Prior {
         mu: f64,
         sigma: f64,
     },
+    /// A log-normal variable plus `shift`.
+    ShiftedLogNormal {
+        mu: f64,
+        sigma: f64,
+        shift: f64,
+    },
     Uniform {
         low: f64,
         high: f64,
@@ -39,6 +45,9 @@ impl Prior {
             Prior::Normal { mean, sd } => mean.is_finite() && sd.is_finite() && sd > 0.0,
             Prior::HalfNormal { sd } => sd.is_finite() && sd > 0.0,
             Prior::LogNormal { mu, sigma } => mu.is_finite() && sigma.is_finite() && sigma > 0.0,
+            Prior::ShiftedLogNormal { mu, sigma, shift } => {
+                mu.is_finite() && sigma.is_finite() && sigma > 0.0 && shift.is_finite()
+            }
             Prior::Uniform { low, high } => low.is_finite() && high.is_finite() && low < high,
             Prior::TruncatedNormal { mean, sd, low, high } => {
                 mean.is_finite()
@@ -57,6 +66,7 @@ impl Prior {
             Prior::Fixed(v) => (v, v),
             Prior::Normal { .. } => (f64::NEG_INFINITY, f64::INFINITY),
             Prior::HalfNormal { .. } | Prior::LogNormal { .. } => (0.0, f64::INFINITY),
+            Prior::ShiftedLogNormal { shift, .. } => (shift, f64::INFINITY),
             Prior::Beta { .. } => (0.0, 1.0),
             Prior::Uniform { low, high } | Prior::TruncatedNormal { low, high, .. } => (low, high),
         }
@@ -75,6 +85,9 @@ impl Prior {
             Prior::LogNormal { mu, sigma } => {
                 let (lp, d) = normal(x.ln(), mu, sigma);
                 (lp - x.ln(), (d - 1.0) / x)
+            }
+            Prior::ShiftedLogNormal { mu, sigma, shift } => {
+                Prior::LogNormal { mu, sigma }.log_density(x - shift)
             }
             Prior::Beta { a, b } => {
                 ((a - 1.0) * x.ln() + (b - 1.0) * (-x).ln_1p(), (a - 1.0) / x - (b - 1.0) / (1.0 - x))
@@ -110,6 +123,7 @@ mod tests {
             Prior::LogNormal { mu: 0.2, sigma: 0.9 },
             Prior::Uniform { low: 0.0, high: 1.0 },
             Prior::TruncatedNormal { mean: 0.8, sd: 0.8, low: 0.1, high: 10.0 },
+            Prior::ShiftedLogNormal { mu: 0.7, sigma: 0.4, shift: 0.1 },
             Prior::Beta { a: 2.0, b: 9.0 },
         ];
         let h = 1e-6;

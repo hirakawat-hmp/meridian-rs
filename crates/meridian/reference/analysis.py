@@ -54,6 +54,8 @@ def draws(mmm):
   effects = [("m", "gm", "roi_m")]
   if ctx.n_organic_media_channels:
     effects.append(("om", "gom", "contribution_om"))
+  if ctx.n_rf_channels:
+    effects.append(("rf", "grf", "roi_rf"))
   for kind, geo_kind, effect in effects:
     out |= {f"{k}_{kind}": p[f"{k}_{kind}"] for k in ["alpha", "ec", "slope", "eta"]}
     out[effect] = p[effect]
@@ -62,6 +64,7 @@ def draws(mmm):
   if ctx.n_controls:
     out |= {k: p[k] for k in ["gamma_c", "xi_c"]}
     out["gamma_gc_dev"] = (p["gamma_gc"] - p["gamma_c"][:, :, None]) / p["xi_c"][:, :, None]
+  out = density.merge_frequency(out, {})
   return [[{k: v[c, d].T.ravel().tolist() for k, v in out.items()} for d in range(3)] for c in range(2)]
 
 
@@ -81,7 +84,7 @@ def analyze(a, targets, **scope):
       "baseline": stats(a.baseline_summary_metrics(**scope), ["baseline_outcome", "pct_of_contribution"]),
   }
   if a.model_context.n_organic_media_channels:
-    n_paid = a.model_context.n_media_channels
+    n_paid = a.model_context.n_media_channels + a.model_context.n_rf_channels
     organic = stats(a.summary_metrics(include_non_paid_channels=True, **scope), effects)
     out["organic"] = {k: v[n_paid:-1] for k, v in organic.items()}
   no_level = {k: v for k, v in scope.items() if k != "confidence_level"}
@@ -105,6 +108,16 @@ def analyze(a, targets, **scope):
     }
     print(name, [[round(x) for x in out["optimize"][name][w]["spend"]] for w in ["before", "after"]], file=sys.stderr)
   return out
+
+
+def optimal_frequency(a):
+  result = a.optimal_freq()
+  names = [f"optimized_{k}" for k in ["incremental_outcome", "effectiveness", "roi", "mroi_by_reach", "mroi_by_frequency", "cpik"]]
+  return {
+      "optimal_frequency": result.optimal_frequency.values.tolist(),
+      "frequency": result.frequency.values.tolist(),
+      **stats(result, ["roi", *names]),
+  }
 
 
 def decay(a, confidence_level):
@@ -152,7 +165,14 @@ if __name__ == "__main__":
       ),
       seed=3)
   times = [str(t) for t in single.input_data.time.values][20:60]
+  frequency = fit(density.load_frequency(organic=False), spec.ModelSpec(knots=10), seed=4)
+  frequency_analyzer = analyzer.Analyzer(meridian=frequency)
   out = {
+      "frequency": {
+          "draws": [draws(frequency)],
+          **analyze(frequency_analyzer, (2.0, 1.5)),
+          "optimal_frequency": optimal_frequency(frequency_analyzer),
+      },
       "funnel": {
           "draws": [draws(stage_1), draws(stage_2)],
           **analyze(funnel, (1.3, 1.0)),

@@ -1,6 +1,6 @@
 //! Meridian's simulated data; see `tests/data/README.md`.
 
-use meridian::data::{ChannelColumns, Columns, InputData, KpiType};
+use meridian::data::{ChannelColumns, Columns, InputData, KpiType, OrganicColumns};
 
 pub const CONTROLS: [&str; 2] = ["competitor_activity_score_control", "sentiment_score_control"];
 
@@ -19,6 +19,7 @@ pub fn load(geo: bool, revenue: bool, media_only_dates: usize) -> InputData {
             .map(|i| ChannelColumns {
                 name: format!("Channel{i}"),
                 media: format!("Channel{i}_impression"),
+                frequency: None,
                 spend: format!("Channel{i}_spend"),
             })
             .collect(),
@@ -50,10 +51,44 @@ pub fn load_funnel(stage: usize) -> InputData {
             .map(|name| ChannelColumns {
                 name: name.to_string(),
                 media: format!("{name}_impression"),
+                frequency: None,
                 spend: format!("{name}_spend"),
             })
             .collect(),
-        organic_media: final_only("BrandedGQV_control").into_iter().collect(),
+        organic_media: final_only("BrandedGQV_control")
+            .map(|media| OrganicColumns { name: media.clone(), media, frequency: None })
+            .into_iter()
+            .collect(),
+    };
+    InputData::from_csv(std::fs::File::open(path).unwrap(), &columns).unwrap()
+}
+
+/// The last channel has a reach and a frequency. If `organic`, the last two have no spend.
+#[allow(dead_code)]
+pub fn load_frequency(organic: bool) -> InputData {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/geo_media_rf.csv");
+    let media = |i: usize| format!("Channel{i}_{}", if i == 3 { "reach" } else { "impression" });
+    let frequency = |i: usize| (i == 3).then(|| "Channel3_frequency".to_string());
+    let n_paid = if organic { 2 } else { 4 };
+    let columns = Columns {
+        geo: Some("geo".into()),
+        time: "time".into(),
+        kpi: "conversions".into(),
+        kpi_type: KpiType::NonRevenue,
+        revenue_per_kpi: Some("revenue_per_conversion".into()),
+        population: Some("population".into()),
+        controls: CONTROLS.map(String::from).to_vec(),
+        channels: (0..n_paid)
+            .map(|i| ChannelColumns {
+                name: format!("Channel{i}"),
+                media: media(i),
+                frequency: frequency(i),
+                spend: format!("Channel{i}_spend"),
+            })
+            .collect(),
+        organic_media: (n_paid..4)
+            .map(|i| OrganicColumns { name: format!("Channel{i}"), media: media(i), frequency: frequency(i) })
+            .collect(),
     };
     InputData::from_csv(std::fs::File::open(path).unwrap(), &columns).unwrap()
 }

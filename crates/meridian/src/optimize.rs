@@ -2,7 +2,7 @@
 //! incremental outcome.
 
 use crate::Result;
-use crate::analysis::{Analyzer, PaidMetrics, Scope};
+use crate::analysis::{Analyzer, PaidMetrics, Scenario, Scope};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Goal {
@@ -27,6 +27,8 @@ pub struct Options {
     pub max_increase: Option<Vec<f64>>,
     /// Spend is rounded to a power of 10 that is about this fraction of the budget.
     pub tolerance: f64,
+    /// Also move channels that have a frequency to their best one.
+    pub optimize_frequency: bool,
 }
 
 impl Default for Options {
@@ -38,6 +40,7 @@ impl Default for Options {
             max_decrease: None,
             max_increase: None,
             tolerance: 1e-4,
+            optimize_frequency: true,
         }
     }
 }
@@ -47,6 +50,8 @@ pub struct Optimization {
     /// Each paid channel, then their total.
     pub before: Vec<PaidMetrics>,
     pub after: Vec<PaidMetrics>,
+    /// The best frequency by paid channel, if it was optimized.
+    pub frequency: Vec<Option<f64>>,
     /// Channels whose outcome falls at some higher spend, so that a better split may
     /// exist. Happens only with normal media effects.
     pub non_monotonic: Vec<String>,
@@ -113,20 +118,30 @@ pub fn optimize(analyzer: &Analyzer, options: &Options) -> Result<Optimization> 
         })
         .collect();
     let multiplier = |m: usize, spend: f64| if past[m] == 0.0 { 0.0 } else { spend / past[m] };
-    let multipliers: Vec<Vec<f64>> =
-        grid.iter().enumerate().map(|(m, g)| g.iter().map(|s| multiplier(m, *s)).collect()).collect();
-    let outcomes = analyzer.mean_outcomes(scope, &multipliers)?;
+    let mut frequency = vec![None; past.len()];
+    if options.optimize_frequency {
+        let channels = &analyzer.model.data.channels;
+        for curve in analyzer.frequency_curves(scope, None)? {
+            let m = channels.iter().position(|c| c.name == curve.channel).ok_or("unknown channel")?;
+            frequency[m] = Some(curve.optimal);
+        }
+    }
+    let at = |m: usize, spend: f64| Scenario { multiplier: multiplier(m, spend), frequency: frequency[m] };
+    let scenarios: Vec<Vec<Scenario>> =
+        grid.iter().enumerate().map(|(m, g)| g.iter().map(|s| at(m, *s)).collect()).collect();
+    let outcomes = analyzer.mean_outcomes(scope, &scenarios)?;
     let after = hill_climb(&grid, &outcomes, options.goal, before.iter().sum());
 
-    let metrics = |spend: &[f64]| {
-        let multipliers: Vec<f64> = spend.iter().enumerate().map(|(m, s)| multiplier(m, *s)).collect();
-        analyzer.paid_metrics(scope, &multipliers)
+    let metrics = |spend: &[f64], scenario: &dyn Fn(usize, f64) -> Scenario| {
+        let scenarios: Vec<_> = spend.iter().enumerate().map(|(m, s)| scenario(m, *s)).collect();
+        analyzer.paid_metrics(scope, &scenarios)
     };
     let names = analyzer.model.data.channels.iter().map(|c| c.name.clone());
     Ok(Optimization {
-        before: metrics(&before)?,
-        after: metrics(&after)?,
+        before: metrics(&before, &|m, spend| Scenario { frequency: None, ..at(m, spend) })?,
+        after: metrics(&after, &at)?,
         non_monotonic: names.zip(&outcomes).filter(|(_, o)| falls(o)).map(|(name, _)| name).collect(),
+        frequency,
     })
 }
 

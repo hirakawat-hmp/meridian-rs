@@ -64,6 +64,45 @@ def load_funnel(stage):
   ).load()
 
 
+def load_frequency(organic):
+  """The last channel has a reach and a frequency. If `organic`, the last two have no spend."""
+  n_media = 2 if organic else 3
+  media = [f"{c}_impression" for c in CHANNELS[:n_media]]
+  spend = [f"{c}_spend" for c in CHANNELS[:n_media]]
+  reach, frequency = ["Channel3_reach"], ["Channel3_frequency"]
+  if organic:
+    columns = dict(organic_media=["Channel2_impression"], organic_reach=reach, organic_frequency=frequency)
+    names = dict(
+        organic_reach_to_channel={reach[0]: "Channel3"}, organic_frequency_to_channel={frequency[0]: "Channel3"})
+  else:
+    columns = dict(reach=reach, frequency=frequency, rf_spend=["Channel3_spend"])
+    names = dict(
+        reach_to_channel={reach[0]: "Channel3"}, frequency_to_channel={frequency[0]: "Channel3"},
+        rf_spend_to_channel={"Channel3_spend": "Channel3"})
+  return load.DataFrameDataLoader(
+      df=pd.read_csv(DATA / "geo_media_rf.csv"),
+      kpi_type="non_revenue",
+      coord_to_columns=load.CoordToColumns(
+          time="time", geo="geo", population="population", kpi="conversions",
+          revenue_per_kpi="revenue_per_conversion", controls=CONTROLS, media=media, media_spend=spend, **columns),
+      media_to_channel=dict(zip(media, CHANNELS)),
+      media_spend_to_channel=dict(zip(spend, CHANNELS)),
+      **names,
+  ).load()
+
+
+def merge_frequency(values, fill):
+  """Puts channels with a frequency after the others, in one array as in the Rust model."""
+  out = dict(values)
+  for rf, plain in [("orf", "om"), ("rf", "m")]:
+    for name in [k for k in values if f"_{rf}" in k or f"_g{rf}" in k]:
+      # Not in the values if it is fixed.
+      other = name.replace(rf, plain)
+      x = out.pop(name)
+      out[other] = np.concatenate([out.get(other, fill.get(other)), x], axis=-1)
+  return out
+
+
 def evaluate(data, model_spec, n_points=3):
   import jax
 
@@ -103,14 +142,26 @@ def evaluate(data, model_spec, n_points=3):
           "beta_gom_dev": rng.normal(size=(n_geos, n_organic)),
           "contribution_om": rng.uniform(0.005, 0.1, size=n_organic),
       }
+    for kind, geo_kind, effect, n in [
+        ("rf", "grf", "roi_rf", ctx.n_rf_channels), ("orf", "gorf", "contribution_orf", ctx.n_organic_rf_channels)]:
+      if n:
+        theta |= {
+            f"alpha_{kind}": rng.uniform(0.05, 0.95, size=n),
+            f"ec_{kind}": rng.uniform(0.5, 4, size=n),
+            f"eta_{kind}": rng.uniform(0.1, 1, size=n),
+            f"slope_{kind}": rng.uniform(0.6, 3, size=n),
+            f"beta_{geo_kind}_dev": rng.normal(size=(n_geos, n)),
+            effect: rng.uniform(0.2, 4, size=n) if kind == "rf" else rng.uniform(0.005, 0.1, size=n),
+        }
     theta = {k: np.asarray(v, dtype=np.float64) for k, v in theta.items()}
     value, grad = jax.value_and_grad(lambda x: density.log_prob(**x))(theta)
     keep = [k for k in theta if k not in fixed]
+    merge = lambda x: merge_frequency(x, {k: np.full(theta[k].shape, np.nan) for k in fixed if k in theta})
     flat = lambda x: np.asarray(x, dtype=np.float64).T.ravel().tolist()
     points.append({
         "log_density": float(value),
-        "theta": {k: flat(theta[k]) for k in keep},
-        "grad": {k: flat(grad[k]) for k in keep},
+        "theta": {k: flat(v) for k, v in merge({k: theta[k] for k in keep}).items()},
+        "grad": {k: flat(v) for k, v in merge({k: grad[k] for k in keep}).items()},
     })
   return points
 
@@ -150,5 +201,11 @@ if __name__ == "__main__":
               population_scaled_controls=["GenericGQV_control"],
           ),
           n_points=2),
+      "frequency": evaluate(load_frequency(organic=False), spec.ModelSpec(knots=10), n_points=2),
+      "organic_frequency": evaluate(
+          load_frequency(organic=True),
+          spec.ModelSpec(media_effects_dist="normal", knots=10, adstock_decay_spec="binomial"), n_points=2),
+      "frequency_unsaturated": evaluate(
+          load_frequency(organic=False), spec.ModelSpec(knots=10, saturation_spec={"Channel3": "none"}), n_points=2),
   }
-  (DATA / "density.json").write_text(json.dumps(cases))
+  (DATA / "density.json").write_text(json.dumps(cases).replace("NaN", "null"))
