@@ -259,6 +259,58 @@ impl InputData {
         })
     }
 
+    /// The sum over all geos, for the dates with a KPI. Frequency becomes the average
+    /// per person reached.
+    pub fn aggregate_geos(&self) -> InputData {
+        let n_times = self.times.len();
+        let sum = |values: &[f64]| -> Vec<f64> {
+            let n = values.len() / self.geos.len();
+            (n - n_times..n).map(|t| values.iter().skip(t).step_by(n).sum()).collect()
+        };
+        let media = |units: &[f64], frequency: &Option<Vec<f64>>| {
+            let total = sum(units);
+            let frequency = frequency.as_ref().map(|f| {
+                let impressions: Vec<f64> = units.iter().zip(f).map(|(x, f)| x * f).collect();
+                let average = |(i, x): (f64, &f64)| if *x == 0.0 { 0.0 } else { i / x };
+                sum(&impressions).into_iter().zip(&total).map(average).collect()
+            });
+            (total, frequency)
+        };
+        let kpi = sum(&self.kpi);
+        InputData {
+            geos: vec!["national_geo".into()],
+            times: self.times.clone(),
+            media_times: self.times.clone(),
+            revenue_per_kpi: self.revenue_per_kpi.as_ref().map(|r| {
+                let revenue: Vec<f64> = self.kpi.iter().zip(r).map(|(k, r)| k * r).collect();
+                sum(&revenue).iter().zip(&kpi).map(|(r, k)| if *k == 0.0 { 0.0 } else { r / k }).collect()
+            }),
+            kpi,
+            population: vec![1.0],
+            controls: self
+                .controls
+                .iter()
+                .map(|c| Series { name: c.name.clone(), values: sum(&c.values) })
+                .collect(),
+            channels: self
+                .channels
+                .iter()
+                .map(|c| {
+                    let (media, frequency) = media(&c.media, &c.frequency);
+                    Channel { name: c.name.clone(), media, frequency, spend: sum(&c.spend) }
+                })
+                .collect(),
+            organic_media: self
+                .organic_media
+                .iter()
+                .map(|c| {
+                    let (media, frequency) = media(&c.media, &c.frequency);
+                    OrganicChannel { name: c.name.clone(), media, frequency }
+                })
+                .collect(),
+        }
+    }
+
     pub fn is_national(&self) -> bool {
         self.geos.len() == 1
     }

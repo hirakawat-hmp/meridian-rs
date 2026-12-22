@@ -364,6 +364,7 @@ version = "0.1.0"
 dependencies = [
  "csv",
  "nuts-rs",
+ "rand_distr",
  "serde_json",
 ]
 

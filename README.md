@@ -8,6 +8,7 @@
 
 - `data` / `model` / `sample`: CSVの読み込み、全国・地域別モデル、有料・オーガニックメディア、リーチと頻度、アドストック、Hill(チャネルごとに無効化可)、ノット、ROI事前分布、NUTSによる学習
 - `analysis`: 貢献度、ROI、限界ROI、CPIK、ベースライン、反応曲線、最適頻度
+- `eda`: 学習前のデータの確認(相関、VIF、ばらつきと外れ値、費用と媒体量の矛盾、地域・時間との共線性、人口との相関、事前分布から見た負のベースラインの確率)
 - `optimize`: 予算最適化(固定予算、目標ROI、目標限界ROI)。頻度のあるチャネルは最適頻度に移す
 - フルファネル: `Analyzer::with_mediator` で指名検索などの中間指標のモデルをつなぐと、上の分析と最適化に間接効果が加わる。`roi_decomposition` と `adstock_decay` で間接効果とそれ以外に分けられる
 
@@ -24,6 +25,8 @@ cargo run --release --example funnel           # 本家のフルファネルの�
 ```sh
 # tests/data/density.json(本家の対数密度と勾配)を作り直す
 MERIDIAN_BACKEND=jax uv run --python 3.12 --with google-meridian==2.3.0 density.py
+# tests/data/eda.json(本家のEDAの結果)を作り直す
+MERIDIAN_BACKEND=jax uv run --python 3.12 --with google-meridian==2.3.0 eda.py
 # tests/data/analysis.json(本家の分析と最適化の結果)を作り直す。手順はanalysis.pyの冒頭
 # 両方で学習し、ROIなどの事後分布を並べる
 uv run --python 3.12 --with google-meridian==2.3.0 posterior.py national

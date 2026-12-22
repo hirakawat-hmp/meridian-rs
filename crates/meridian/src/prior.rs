@@ -1,5 +1,8 @@
 //! Prior distributions and the map from the sampler's unbounded space.
 
+use nuts_rs::rand::{Rng, RngExt};
+use rand_distr::{Beta, Distribution, StandardNormal};
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Prior {
     /// A constant. The parameter is not sampled.
@@ -95,6 +98,38 @@ impl Prior {
         }
     }
 
+    /// Only for valid priors.
+    pub(crate) fn sample(self, rng: &mut impl Rng) -> f64 {
+        let mut normal = |mean: f64, sd: f64| mean + sd * rng.sample::<f64, _>(StandardNormal);
+        match self {
+            Prior::Fixed(v) => v,
+            Prior::Normal { mean, sd } => normal(mean, sd),
+            Prior::HalfNormal { sd } => normal(0.0, sd).abs(),
+            Prior::LogNormal { mu, sigma } => normal(mu, sigma).exp(),
+            Prior::ShiftedLogNormal { mu, sigma, shift } => shift + normal(mu, sigma).exp(),
+            Prior::Uniform { low, high } => rng.random_range(low..high),
+            // Rejection, from whichever of the normal and the uniform fits better.
+            Prior::TruncatedNormal { mean, sd, low, high } => {
+                if (low - sd..=high + sd).contains(&mean) && high - low > sd {
+                    loop {
+                        let x = mean + sd * rng.sample::<f64, _>(StandardNormal);
+                        if (low..=high).contains(&x) {
+                            return x;
+                        }
+                    }
+                }
+                let highest = self.log_density(mean.clamp(low, high)).0;
+                loop {
+                    let x = rng.random_range(low..high);
+                    if rng.random::<f64>().ln() < self.log_density(x).0 - highest {
+                        return x;
+                    }
+                }
+            }
+            Prior::Beta { a, b } => Beta::new(a, b).expect("a valid prior").sample(rng),
+        }
+    }
+
     /// Maps unbounded `q` into the support. Returns `(x, dx/dq, ln dx/dq, d(ln dx/dq)/dq)`.
     pub(crate) fn constrain(self, q: f64) -> (f64, f64, f64, f64) {
         match self.support() {
@@ -113,7 +148,39 @@ impl Prior {
 
 #[cfg(test)]
 mod tests {
+    use nuts_rs::rand::{SeedableRng, rngs::StdRng};
+
     use super::*;
+
+    #[test]
+    fn samples_follow_the_density() {
+        let priors = [
+            Prior::HalfNormal { sd: 5.0 },
+            Prior::ShiftedLogNormal { mu: 0.7, sigma: 0.4, shift: 0.1 },
+            Prior::TruncatedNormal { mean: 0.8, sd: 0.8, low: 0.1, high: 10.0 },
+            Prior::TruncatedNormal { mean: 5.0, sd: 1.0, low: 0.0, high: 3.0 },
+            Prior::TruncatedNormal { mean: 0.2, sd: 4.0, low: 0.0, high: 1.0 },
+            Prior::Beta { a: 1.0, b: 99.0 },
+        ];
+        let mut rng = StdRng::seed_from_u64(1);
+        for p in priors {
+            // Mean and variance from the density, over the unbounded space.
+            let (mut total, mut first, mut second) = (0.0, 0.0, 0.0);
+            for i in -40_000..40_000 {
+                let (x, _, ln_dx, _) = p.constrain(i as f64 * 1e-3);
+                let weight = (p.log_density(x).0 + ln_dx).exp();
+                if weight.is_finite() {
+                    total += weight;
+                    first += weight * x;
+                    second += weight * x * x;
+                }
+            }
+            let (mean, variance) = (first / total, second / total - (first / total).powi(2));
+            let n = 100_000;
+            let ours = (0..n).map(|_| p.sample(&mut rng)).sum::<f64>() / n as f64;
+            assert!((ours - mean).abs() < 4.0 * (variance / n as f64).sqrt(), "{p:?}: {ours} vs {mean}");
+        }
+    }
 
     #[test]
     fn derivatives_match_finite_differences() {

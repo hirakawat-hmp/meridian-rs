@@ -3,9 +3,12 @@
 
 use std::ops::Range;
 
+use nuts_rs::rand::{SeedableRng, rngs::StdRng};
+
 use crate::Result;
-use crate::data::{InputData, Media, mean};
+use crate::data::{InputData, Media, Series, mean};
 use crate::prior::Prior;
+use crate::sample::ChainDraws;
 use crate::transform::{
     Decay, KnotWeight, Knots, adstock, adstock_back, decay_weights, hill, hill_grad, hill_slope_grad,
 };
@@ -226,37 +229,10 @@ impl Model {
         let saturates =
             channel_names.iter().map(|n| spec.unsaturated_channels.iter().all(|u| u != n)).collect();
 
-        // Scaling.
-        let per_capita = |values: &[f64]| -> Vec<f64> {
-            let n = values.len() / n_geos;
-            values.iter().enumerate().map(|(i, v)| v / data.population[i / n]).collect()
-        };
-        let (media, media_scale): (Vec<Vec<f64>>, Vec<f64>) = data
-            .media()
-            .map(|m| {
-                let mut scaled = per_capita(m.units);
-                let median = median(scaled.iter().copied().filter(|v| *v != 0.0).collect());
-                scaled.iter_mut().for_each(|v| *v /= median);
-                (scaled, median)
-            })
-            .unzip();
-        if let Some(name) =
-            spec.population_scaled_controls.iter().find(|n| data.controls.iter().all(|c| c.name != **n))
-        {
-            return Err(format!("no control named `{name}`").into());
-        }
-        let controls: Vec<Vec<f64>> = data
-            .controls
-            .iter()
-            .map(|c| {
-                if spec.population_scaled_controls.contains(&c.name) {
-                    standardize(per_capita(&c.values)).0
-                } else {
-                    standardize(c.values.clone()).0
-                }
-            })
-            .collect();
-        let (kpi, kpi_mean, kpi_sd) = standardize(per_capita(&data.kpi));
+        let (media, media_scale): (Vec<Vec<f64>>, Vec<f64>) =
+            data.media().map(|m| scale_media(data, m.units)).unzip();
+        let controls = scale_controls(data, spec)?;
+        let (kpi, kpi_mean, kpi_sd) = scale_kpi(data);
         if kpi_sd == 0.0 {
             return Err("the KPI per capita is constant".into());
         }
@@ -401,6 +377,13 @@ impl Model {
             theta[i] = self.priors[i].constrain(q).0;
         }
         theta
+    }
+
+    /// Parameter vectors drawn from the priors.
+    pub fn sample_prior(&self, n_draws: usize, seed: u64) -> ChainDraws {
+        let mut rng = StdRng::seed_from_u64(seed);
+        let draws = (0..n_draws).map(|_| self.priors.iter().map(|p| p.sample(&mut rng)).collect()).collect();
+        ChainDraws { draws, n_divergent: 0 }
     }
 
     /// Log posterior density of the unbounded vector `q`, up to a constant.
@@ -713,6 +696,37 @@ pub(crate) fn dot(a: &[f64], b: &[f64]) -> f64 {
 
 fn add_scaled(out: &mut [f64], scale: f64, x: &[f64]) {
     out.iter_mut().zip(x).for_each(|(o, x)| *o += scale * x);
+}
+
+fn per_capita(data: &InputData, values: &[f64]) -> Vec<f64> {
+    let n = values.len() / data.geos.len();
+    values.iter().enumerate().map(|(i, v)| v / data.population[i / n]).collect()
+}
+
+/// Media per capita divided by its median where there is any, and that median.
+pub(crate) fn scale_media(data: &InputData, units: &[f64]) -> (Vec<f64>, f64) {
+    let mut scaled = per_capita(data, units);
+    let used: Vec<f64> = scaled.iter().copied().filter(|v| *v != 0.0).collect();
+    let median = if used.is_empty() { 1.0 } else { median(used) };
+    scaled.iter_mut().for_each(|v| *v /= median);
+    (scaled, median)
+}
+
+pub(crate) fn scale_controls(data: &InputData, spec: &ModelSpec) -> Result<Vec<Vec<f64>>> {
+    let by_population = &spec.population_scaled_controls;
+    if let Some(name) = by_population.iter().find(|n| data.controls.iter().all(|c| c.name != **n)) {
+        return Err(format!("no control named `{name}`").into());
+    }
+    let scale = |c: &Series| {
+        let scaled = by_population.contains(&c.name).then(|| per_capita(data, &c.values));
+        standardize(scaled.unwrap_or_else(|| c.values.clone())).0
+    };
+    Ok(data.controls.iter().map(scale).collect())
+}
+
+/// The scaled KPI, and the mean and standard deviation of the KPI per capita.
+pub(crate) fn scale_kpi(data: &InputData) -> (Vec<f64>, f64, f64) {
+    standardize(per_capita(data, &data.kpi))
 }
 
 fn median(mut x: Vec<f64>) -> f64 {
