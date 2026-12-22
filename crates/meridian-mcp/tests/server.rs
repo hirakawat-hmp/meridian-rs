@@ -470,8 +470,16 @@ fn reports_on_awkward_data() {
         let args = json!({ "model_id": model_id, "optimize": {}, "currency": "円" });
         let report = server.ok("create_report", args);
         assert!(std::fs::read(report["pptx_path"].as_str().unwrap()).unwrap().starts_with(b"PK"));
+        let html = |report: &Value| std::fs::read_to_string(report["path"].as_str().unwrap()).unwrap();
+        assert!(html(&report).contains("学習から外したデータでのずれ"));
+        if geos == 1 {
+            // Without the held-out weeks.
+            let args = json!({ "model_id": model_id, "period": { "end": dates[40] } });
+            let report = server.ok("create_report", args);
+            assert!(!html(&report).contains("学習から外したデータでのずれ"));
+        }
     }
     let reports = server.ok("list_items", json!({ "kind": "reports" }));
     let on_data = reports["items"].as_array().unwrap().iter().filter(|r| r["dataset_id"].is_string());
-    assert_eq!((on_data.count(), reports["items"].as_array().unwrap().len()), (2, 4));
+    assert_eq!((on_data.count(), reports["items"].as_array().unwrap().len()), (2, 5));
 }
