@@ -252,6 +252,8 @@ impl Words {
             let columns = join(&[Some(&x.media), x.frequency.as_ref()]);
             out.push(vec![format!("{}（費用なし）", self.name(&x.name)), columns]);
         }
+        let treatments = c.non_media_treatments.iter();
+        out.extend(treatments.map(|x| vec![format!("{}（施策）", self.name(x)), x.clone()]));
         out.extend(c.controls.iter().map(|x| vec![format!("{}（外部要因）", self.name(x)), x.clone()]));
         out.extend(c.population.iter().map(|p| vec!["人口".into(), p.clone()]));
         out
@@ -499,7 +501,7 @@ fn to_check(e: &Explored, w: &Words) -> Vec<(String, String)> {
         add(format!("{}：外れ値が{count}", w.kpi()), body);
     }
     if e.outliers.iter().any(|o| o.kind != "kpi" && o.count() > 0) {
-        let body = "配信量や外部要因に、入力の誤りがないか。なければ、そのまま使ってよい。";
+        let body = "配信量などに、入力の誤りがないか。なければ、そのまま使ってよい。";
         add("ほかの項目の外れ値".into(), body.into());
     }
     let n: usize = e.cost_per_unit.iter().map(|c| c.n_outliers).sum();

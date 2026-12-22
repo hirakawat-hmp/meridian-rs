@@ -66,6 +66,7 @@ fn words(
     let known: Vec<&String> = std::iter::once(&columns.kpi)
         .chain(columns.channels.iter().map(|c| &c.name))
         .chain(columns.organic_media.iter().map(|c| &c.name))
+        .chain(&columns.non_media_treatments)
         .chain(&columns.controls)
         .collect();
     if let Some(name) = names.keys().find(|n| !known.contains(n)) {
@@ -181,6 +182,7 @@ fn totals(data: &InputData) -> Vec<Value> {
         let impressions = c.frequency.as_ref().map(|f| product(&c.media, f));
         add("organic_media", &c.name, impressions.as_ref().unwrap_or(&c.media));
     }
+    data.non_media_treatments.iter().for_each(|t| add("treatment", &t.name, &t.values));
     data.controls.iter().for_each(|c| add("control", &c.name, &c.values));
     out
 }

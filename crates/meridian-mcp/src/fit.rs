@@ -89,6 +89,8 @@ pub fn mediator_data(data: &InputData, funnel: &FullFunnel) -> Result<InputData>
         controls: pick(&data.controls, &funnel.controls, |c: &Series| &c.name)?,
         channels: pick(&data.channels, &funnel.channels, |c| &c.name)?,
         organic_media: vec![],
+        // shortcut: only the KPI has treatments, until someone needs them for the mediator too.
+        non_media_treatments: vec![],
         ..data.clone()
     })
 }

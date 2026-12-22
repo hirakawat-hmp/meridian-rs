@@ -17,8 +17,16 @@ DATA = pathlib.Path(__file__).parent.parent / "tests" / "data"
 CHANNELS = [f"Channel{i}" for i in range(4)]
 CONTROLS = ["competitor_activity_score_control", "sentiment_score_control"]
 
+TREATMENT_OPTIONS = dict(
+    media_effects_dist="normal",
+    population_scaled_non_media_channels=[CONTROLS[0]],
+    non_media_baseline_values={CONTROLS[0]: "max", CONTROLS[1]: 0.3},
+)
 
-def load_data(geo, revenue=True, media_only_dates=0):
+
+def load_data(geo, revenue=True, media_only_dates=0, n_treatments=0):
+  """The last `n_treatments` controls are taken for non-media treatments."""
+  n_controls = len(CONTROLS) - n_treatments
   df = pd.read_csv(DATA / ("geo_media.csv" if geo else "national_media.csv"))
   spend = [f"{c}_spend" for c in CHANNELS]
   early = df.time.isin(sorted(df.time.unique())[:media_only_dates])
@@ -33,7 +41,8 @@ def load_data(geo, revenue=True, media_only_dates=0):
           kpi="conversions",
           revenue_per_kpi="revenue_per_conversion" if revenue else None,
           population="population" if geo else None,
-          controls=CONTROLS,
+          controls=CONTROLS[:n_controls] or None,
+          non_media_treatments=CONTROLS[n_controls:] or None,
           media=media,
           media_spend=spend,
       ),
@@ -112,7 +121,7 @@ def evaluate(data, model_spec, n_points=3):
   n_geos, n_media, n_controls = ctx.n_geos, ctx.n_media_channels, ctx.n_controls
   national = n_geos == 1
   slope_fixed = ctx.prior_broadcast.has_deterministic_param("slope_m")
-  fixed = {"beta_gm_dev", "gamma_gc_dev", "eta_m", "xi_c", "tau_g_excl_baseline"} if national else set()
+  fixed = {"beta_gm_dev", "gamma_gc_dev", "eta_m", "xi_c", "tau_g_excl_baseline", "xi_n", "gamma_gn_dev"} if national else set()
   fixed.add("slope_om")
   if slope_fixed:
     fixed.add("slope_m")
@@ -129,10 +138,13 @@ def evaluate(data, model_spec, n_points=3):
         "slope_m": np.ones(n_media) if slope_fixed else rng.uniform(0.6, 2, size=n_media),
         "beta_gm_dev": rng.normal(size=(n_geos, n_media)) * (not national),
         "roi_m": rng.uniform(0.2, 4, size=n_media),
-        "gamma_c": rng.normal(size=n_controls),
-        "xi_c": rng.uniform(0.1, 1, size=n_controls) * (not national),
-        "gamma_gc_dev": rng.normal(size=(n_geos, n_controls)) * (not national),
     }
+    if n_controls:
+      theta |= {
+          "gamma_c": rng.normal(size=n_controls),
+          "xi_c": rng.uniform(0.1, 1, size=n_controls) * (not national),
+          "gamma_gc_dev": rng.normal(size=(n_geos, n_controls)) * (not national),
+      }
     if n_organic := ctx.n_organic_media_channels:
       theta |= {
           "alpha_om": rng.uniform(0.05, 0.95, size=n_organic),
@@ -141,6 +153,12 @@ def evaluate(data, model_spec, n_points=3):
           "slope_om": np.ones(n_organic),
           "beta_gom_dev": rng.normal(size=(n_geos, n_organic)),
           "contribution_om": rng.uniform(0.005, 0.1, size=n_organic),
+      }
+    if n_treatments := ctx.n_non_media_channels:
+      theta |= {
+          "contribution_n": rng.uniform(-0.3, 0.3, size=n_treatments),
+          "xi_n": rng.uniform(0.1, 1, size=n_treatments) * (not national),
+          "gamma_gn_dev": rng.normal(size=(n_geos, n_treatments)) * (not national),
       }
     for kind, geo_kind, effect, n in [
         ("rf", "grf", "roi_rf", ctx.n_rf_channels), ("orf", "gorf", "contribution_orf", ctx.n_organic_rf_channels)]:
@@ -207,5 +225,10 @@ if __name__ == "__main__":
           spec.ModelSpec(media_effects_dist="normal", knots=10, adstock_decay_spec="binomial"), n_points=2),
       "frequency_unsaturated": evaluate(
           load_frequency(organic=False), spec.ModelSpec(knots=10, saturation_spec={"Channel3": "none"}), n_points=2),
+      "national_treatment": evaluate(load_data(geo=False, n_treatments=1), spec.ModelSpec(), n_points=2),
+      "treatment": evaluate(load_data(geo=True, n_treatments=1), spec.ModelSpec(knots=10), n_points=2),
+      "treatment_options": evaluate(
+          load_data(geo=True, media_only_dates=5, n_treatments=2), spec.ModelSpec(knots=10, **TREATMENT_OPTIONS),
+          n_points=2),
   }
   (DATA / "density.json").write_text(json.dumps(cases).replace("NaN", "null"))

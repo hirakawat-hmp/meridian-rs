@@ -6,7 +6,7 @@ use meridian::transform::{Decay, Knots};
 use serde_json::Value;
 
 mod sample_data;
-use sample_data::{CONTROLS, load, load_frequency, load_funnel};
+use sample_data::{CONTROLS, load, load_frequency, load_funnel, load_treatments, set_treatment_options};
 
 fn case(name: &str) -> Model {
     let mut spec = ModelSpec { knots: Knots::Count(10), ..Default::default() };
@@ -50,6 +50,15 @@ fn case(name: &str) -> Model {
         "frequency_unsaturated" => {
             spec.unsaturated_channels = vec!["Channel3".into()];
             return Model::new(&load_frequency(false), &spec).unwrap();
+        }
+        "national_treatment" => {
+            spec.knots = Knots::Default;
+            return Model::new(&load_treatments(false, 0, 1), &spec).unwrap();
+        }
+        "treatment" => return Model::new(&load_treatments(true, 0, 1), &spec).unwrap(),
+        "treatment_options" => {
+            set_treatment_options(&mut spec);
+            return Model::new(&load_treatments(true, 5, 2), &spec).unwrap();
         }
         _ => panic!("unknown case {name}"),
     }
@@ -104,7 +113,7 @@ fn density_and_gradient_match_meridian() {
 /// Covers the map to the unbounded space, which the reference does not.
 #[test]
 fn unbounded_gradient_matches_finite_differences() {
-    for name in ["national", "geo_options", "organic", "organic_frequency"] {
+    for name in ["national", "geo_options", "organic", "organic_frequency", "treatment_options"] {
         let model = case(name);
         let q: Vec<f64> = (0..model.dim()).map(|i| (i as f64 * 0.7).sin() * 0.5).collect();
         let mut grad = vec![0.0; q.len()];

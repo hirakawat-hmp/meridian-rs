@@ -21,9 +21,10 @@ data files used with the `meridian-model-building` skill.
 1.  **Encoding**: not UTF-8. Japanese files from Excel are often Shift_JIS.
 2.  **Date Format**: dates other than `YYYY-MM-DD`.
 3.  **Numeric Values**: currency symbols, thousands separators, units or `%`.
-4.  **Negative Values**: allowed for controls only.
-5.  **Missing Values**: allowed only for the KPI, the controls and the spend, on
-    early dates where all of these are empty. Such dates give media a history
+4.  **Negative Values**: allowed for controls and non-media treatments
+    only.
+5.  **Missing Values**: allowed only for the KPI, the controls, the non-media
+    treatments and the spend, on early dates where all of these are empty. Such dates give media a history
     before the first KPI.
 6.  **Duplicate Records**: more than one row for a `geo` and `time`.
 7.  **Uneven Dates**: a date is missing for some geo, or the steps between dates
