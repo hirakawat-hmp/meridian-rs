@@ -1,0 +1,15 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "meridian-rs"
+dynamic = ["version"]
+description = "Runs the sampling of Google Meridian in Rust. Unofficial."
+license = "Apache-2.0"
+requires-python = ">=3.10"
+dependencies = ["google-meridian==2.3.0"]
+
+[tool.maturin]
+python-source = "python"
+module-name = "meridian_rs._rust"

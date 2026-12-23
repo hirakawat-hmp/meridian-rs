@@ -263,10 +263,10 @@ def evaluate_model(mmm, n_points):
   return points
 
 
-if __name__ == "__main__":
-  assert backend.float_dtype == np.float64, "run with MERIDIAN_BACKEND=jax"
+def cases(evaluate=evaluate):
+  """By name, what `evaluate` makes of the data and settings of a model."""
   sampled_slope = prior_distribution.PriorDistribution(slope_m=backend.tfd.LogNormal(np.float64(0.2), np.float64(0.4)))
-  cases = {
+  return {
       "national": evaluate(load_data(geo=False), spec.ModelSpec()),
       "geo": evaluate(load_data(geo=True), spec.ModelSpec(), n_points=2),
       "geo_normal_effects": evaluate(
@@ -381,4 +381,8 @@ if __name__ == "__main__":
           load_data(geo=True, media_only_dates=5, n_treatments=1),
           spec.ModelSpec(knots=10, allows_negative_aggregate_baseline=False)),
   }
-  (DATA / "density.json").write_text(json.dumps(cases).replace("NaN", "null"))
+
+
+if __name__ == "__main__":
+  assert backend.float_dtype == np.float64, "run with MERIDIAN_BACKEND=jax"
+  (DATA / "density.json").write_text(json.dumps(cases()).replace("NaN", "null"))

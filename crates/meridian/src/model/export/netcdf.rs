@@ -1,5 +1,7 @@
 //! Writes a dataset as xarray does: netCDF 3 with 64-bit offsets, and text as rows of characters.
 
+use super::Variable;
+
 /// The names along a dimension.
 pub(super) enum Labels {
     Names(Vec<String>),
@@ -14,12 +16,6 @@ impl Labels {
             Labels::Numbers(n) => *n,
         }
     }
-}
-
-pub(super) struct Variable {
-    pub name: String,
-    pub dims: Vec<&'static str>,
-    pub values: Vec<f64>,
 }
 
 const DIMENSIONS: u32 = 0x0A;

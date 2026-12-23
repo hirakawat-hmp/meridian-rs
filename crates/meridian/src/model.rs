@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 mod coordinates;
 mod export;
 use coordinates::Coordinates;
+pub use export::Variable;
 
 use crate::Result;
 use crate::data::{InputData, Media, Series, mean};
@@ -806,7 +807,7 @@ impl Model {
             self.place_knots(&mut theta, |limit, _, low| limit.prior(low).sample(&mut rng));
             theta
         };
-        ChainDraws { draws: (0..n_draws).map(|_| draw()).collect(), n_divergent: 0 }
+        ChainDraws { draws: (0..n_draws).map(|_| draw()).collect(), ..Default::default() }
     }
 
     /// Log posterior density of the unbounded vector `q`, up to a constant.

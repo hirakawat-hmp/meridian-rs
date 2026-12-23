@@ -4,7 +4,7 @@ use super::*;
 
 mod netcdf;
 mod proto;
-use netcdf::{Labels, Variable};
+use netcdf::Labels;
 use proto::Message;
 
 const MODEL_VERSION: &str = "2.3.0";
@@ -22,6 +22,13 @@ const PRIORS: [&str; 39] = [
     "contribution_rf", "contribution_om", "contribution_orf", "contribution_n", "",
     "zeta_m", "zeta_rf",
 ];
+
+/// A parameter as Python's Meridian names it.
+pub struct Variable {
+    pub name: String,
+    pub dims: Vec<&'static str>,
+    pub values: Vec<f64>,
+}
 
 /// Channels that Python keeps apart from the others.
 struct Group {
@@ -62,6 +69,11 @@ impl Model {
             .bytes(1, "type.googleapis.com/mmm.v1.model.meridian.MeridianModel")
             .message(2, model);
         Ok(Message::default().message(1, self.marketing_data(&groups)).message(2, any).0)
+    }
+
+    /// The parameters that Python's Meridian keeps, `[chain][draw]` and then as in their `dims`.
+    pub fn python_draws(&self, chains: &[ChainDraws]) -> Result<Vec<Variable>> {
+        Ok(self.variables(&self.groups()?, chains))
     }
 
     /// Those that have channels.
@@ -347,6 +359,12 @@ impl Model {
         }
         dims.retain(|(_, labels)| labels.len() > 0);
 
+        let mut variables = self.variables(groups, chains);
+        variables.iter_mut().for_each(|v| v.dims.splice(..0, ["chain", "draw"]).for_each(drop));
+        netcdf::write(&dims, &variables)
+    }
+
+    fn variables(&self, groups: &[Group], chains: &[ChainDraws]) -> Vec<Variable> {
         let of_chain = |chain: &ChainDraws| {
             let mut draws = chain.draws.iter().map(|theta| self.python_parameters(groups, theta));
             let first = draws.next().expect("a draw");
@@ -364,8 +382,7 @@ impl Model {
         for chain in by_chain {
             variables.iter_mut().zip(chain).for_each(|(all, chain)| all.values.extend(chain.values));
         }
-        variables.iter_mut().for_each(|v| v.dims.splice(..0, ["chain", "draw"]).for_each(drop));
-        netcdf::write(&dims, &variables)
+        variables
     }
 
     /// The parameters that Python keeps, from those of one draw here.

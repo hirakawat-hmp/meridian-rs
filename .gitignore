@@ -1,2 +1,5 @@
 .DS_Store
 /target
+__pycache__
+.pytest_cache
+*.so

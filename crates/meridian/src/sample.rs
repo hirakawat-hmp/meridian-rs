@@ -35,6 +35,17 @@ pub struct ChainDraws {
     pub draws: Vec<Vec<f64>>,
     /// Divergent transitions among `draws`.
     pub n_divergent: usize,
+    /// How the sampler got to each of `draws`. Not saved.
+    #[serde(skip)]
+    pub steps: Vec<Step>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Step {
+    pub diverging: bool,
+    pub step_size: f64,
+    /// Evaluations of the density.
+    pub n_steps: u64,
 }
 
 /// Runs the chains in parallel, one thread each.
@@ -89,11 +100,16 @@ fn run_chain(
         sampler.draw()?;
         check_go_on(go_on)?;
     }
-    let mut out = ChainDraws { draws: Vec::with_capacity(settings.n_keep), n_divergent: 0 };
+    let mut out = ChainDraws { draws: Vec::with_capacity(settings.n_keep), ..Default::default() };
     for _ in 0..settings.n_keep {
         let (q, progress) = sampler.draw()?;
         out.draws.push(model.constrain(&q));
         out.n_divergent += usize::from(progress.diverging);
+        out.steps.push(Step {
+            diverging: progress.diverging,
+            step_size: progress.step_size,
+            n_steps: progress.num_steps,
+        });
         check_go_on(go_on)?;
     }
     Ok(out)
