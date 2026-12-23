@@ -3,3 +3,4 @@
 __pycache__
 .pytest_cache
 *.so
+/crates/meridian-py/python/meridian_rs/upstream

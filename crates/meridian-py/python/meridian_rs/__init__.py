@@ -1,4 +1,6 @@
-"""Google Meridian, but its posterior is sampled in Rust. Import this in place of `meridian`:
+"""Google Meridian without JAX and TensorFlow: it samples in Rust and computes with NumPy.
+
+`upstream/meridian` has the Python code of Meridian 2.3.0 as it is. Import this in place of `meridian`:
 
     import meridian_rs as meridian
     from meridian.model import model, spec
@@ -9,15 +11,33 @@
 
 import inspect
 import json
+import os
+import pathlib
 import sys
 import warnings
 
 import arviz as az
-import meridian
 import numpy as np
-from meridian import constants as c
-from meridian.model import posterior_sampler
-from meridian_rs import _rust
+from tensorflow_probability import substrates
+
+from meridian_rs import _rust, backend
+
+if "meridian" in sys.modules:
+  raise ImportError("import meridian_rs before meridian")
+sys.path.insert(0, str(pathlib.Path(__file__).parent / "upstream"))
+# The tests also use Meridian's own computations with JAX, to compare.
+if "MERIDIAN_RS_JAX" not in os.environ:
+  # JAX divides by zero without a word.
+  warnings.filterwarnings("ignore", category=RuntimeWarning, module="meridian|tensorflow_probability")
+  sys.modules["meridian.backend"] = backend
+  # So that priors made as Meridian's notebooks do are of the same kind as the rest.
+  sys.modules["tensorflow_probability.substrates.jax"] = substrates.jax = substrates.numpy
+
+import meridian  # noqa: E402
+from meridian import constants as c  # noqa: E402
+from meridian.model import posterior_sampler  # noqa: E402
+
+meridian.backend = sys.modules["meridian.backend"]
 
 # By type of distribution, the name of the Rust prior and its fields.
 _PRIORS = {

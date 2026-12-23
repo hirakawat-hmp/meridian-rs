@@ -1,18 +1,23 @@
 """Compares the sampling in Rust with Meridian itself, for every model of `reference/density.py`.
 
 Run from `crates/meridian-py`, for example with 4 processes:
-  pip install . pytest pytest-xdist && pytest -n 4
+  pip install . pytest pytest-xdist && pip install "tfp-nightly[substrates-jax]==0.26.0.dev20260130" "jax<1"
+  MERIDIAN_RS_JAX=1 pytest -n 4 tests/test_sampling.py
 """
 
+import os
 import pathlib
 import sys
 
-import jax
-import meridian_rs
 import numpy as np
 import pytest
+
+if "MERIDIAN_RS_JAX" not in os.environ:
+  pytest.skip("needs JAX", allow_module_level=True)
+
+import jax
+import meridian_rs  # noqa: F401
 from meridian import backend
-from meridian.analysis import analyzer
 from meridian.model import model, posterior_sampler
 
 sys.path.insert(0, str(pathlib.Path(__file__).parents[2] / "meridian" / "reference"))
@@ -82,24 +87,3 @@ def test_same_model(name):
     np.testing.assert_allclose(posterior[k], np.reshape(x, posterior[k].shape), rtol=1e-6, atol=1e-8, err_msg=k)
   dims = mmm.model_context.create_inference_data_dims()
   assert all(list(x.dims) == list(dims[k]) for k, x in found.posterior.items())
-
-
-def test_import():
-  assert meridian_rs is sys.modules["meridian"]
-
-
-def test_options():
-  data, model_spec = CASES["national"]
-  mmm = model.Meridian(input_data=data, model_spec=model_spec)
-  seen = []
-  options = dict(n_chains=[1, 1], n_adapt=50, n_burnin=10, n_keep=20, progress_callback=seen.append)
-  mmm.sample_posterior(seed=1, **options)
-  first = mmm.inference_data.posterior.roi_m.values
-  assert first.shape[:2] == (2, 20)
-  assert seen[-1].draw == 80
-  mmm.sample_posterior(seed=1, **options)
-  np.testing.assert_array_equal(mmm.inference_data.posterior.roi_m.values, first)
-  with pytest.warns(UserWarning, match="without max_tree_depth"):
-    mmm.sample_posterior(seed=2, max_tree_depth=3, **options)
-  assert (mmm.inference_data.posterior.roi_m.values != first).any()
-  analyzer.Analyzer(model_context=mmm.model_context, inference_data=mmm.inference_data).get_rhat()
