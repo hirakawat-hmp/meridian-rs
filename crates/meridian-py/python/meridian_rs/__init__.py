@@ -9,6 +9,7 @@
     mmm.sample_posterior(n_chains=4, n_adapt=1000, n_burnin=500, n_keep=1000)
 """
 
+import functools
 import inspect
 import json
 import os
@@ -35,7 +36,8 @@ if "MERIDIAN_RS_JAX" not in os.environ:
 
 import meridian  # noqa: E402
 from meridian import constants as c  # noqa: E402
-from meridian.model import posterior_sampler  # noqa: E402
+from meridian.analysis import analyzer, optimizer, weekly_optimization_grid  # noqa: E402
+from meridian.model import adstock_hill, posterior_sampler  # noqa: E402
 
 meridian.backend = sys.modules["meridian.backend"]
 
@@ -261,5 +263,44 @@ def _sample(self, n_chains, n_adapt, n_burnin, n_keep, dual_averaging_kwargs=Non
 
 
 posterior_sampler.PosteriorMCMCSampler.__call__ = _sample
+
+_upstream_hill = adstock_hill._hill
+
+
+def _hill(media, ec, slope):
+  fits = slope.shape == ec.shape and media.shape[-1] == slope.shape[-1] and media.shape[:-3] in ((), slope.shape[:-1])
+  return (backend.hill if fits else _upstream_hill)(media, ec, slope)  # The latter says what is wrong.
+
+
+_upstream_grid_row = optimizer.BudgetOptimizer._eval_media_grid_row
+
+
+@functools.wraps(_upstream_grid_row)
+def _grid_row(self, multiplier_row, slope_m, media_base, base_t1, t2, weight_gtm, is_hill_mask, **others):
+  arrays = dict(media_base=media_base, base_t1=base_t1, weight_gtm=weight_gtm, t2=t2)
+  if self._analyzer.model_context.model_spec.hill_before_adstock:
+    return _upstream_grid_row(
+        self, multiplier_row=multiplier_row, slope_m=slope_m, is_hill_mask=is_hill_mask, **arrays, **others)
+  return backend.grid_row(*arrays.values(), multiplier_row**slope_m, multiplier_row, is_hill_mask)
+
+
+if meridian.backend is backend:
+  adstock_hill._hill = _hill
+  # Those that Meridian compiles with JAX, and take most of the time.
+  for _name in ("_incremental_outcome_impl", "_get_kpi_means"):
+    setattr(analyzer.Analyzer, _name, backend.by_draws(
+        getattr(analyzer.Analyzer, _name), {"dist_tensors": None},
+        lambda parts, _: backend.concatenate(parts, axis=1)))
+  optimizer.BudgetOptimizer._eval_media_grid_row = backend.by_draws(
+      _grid_row, {"alpha_m": 3, "slope_m": 3, "media_base": 5, "base_t1": 5, "t2": 5, "weight_gtm": 5},
+      lambda parts, _: sum(parts))
+  _grid = weekly_optimization_grid.WeeklyOptimizationGrid
+  for _name, _arguments in {
+      "_compute_batch": {"alpha_m": 3, "ec_m": 3, "slope_m": 3, "beta_gm": 4},
+      "_compute_rf_batch": {"alpha_rf": 3, "ec_rf": 3, "slope_rf": 3, "beta_grf": 4},
+  }.items():
+    setattr(_grid, _name, staticmethod(backend.by_draws(
+        getattr(_grid, _name), _arguments, lambda parts, n_draws: np.average(parts, axis=0, weights=n_draws))))
+
 # `import meridian_rs as meridian` is then the same as `import meridian`.
 sys.modules[__name__] = meridian

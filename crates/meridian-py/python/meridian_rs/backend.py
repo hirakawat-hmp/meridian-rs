@@ -3,18 +3,28 @@
 Only what Meridian uses is here, as its JAX backend has it.
 """
 
+import concurrent.futures
+import copy
 import enum
+import functools
+import inspect
+import os
 from typing import Any
 
 import numpy as np
 import tensorflow_probability.substrates.numpy as tfp
 
+from meridian_rs import _rust
+
 tfd, bijectors, mcmc, util = tfp.distributions, tfp.bijectors, tfp.mcmc, tfp.util
 Tensor = np.ndarray
 SeedType = Any
-ExtensionType = object
 float_dtype = np_float_dtype = np.float64
 bool_, newaxis = np.bool_, None
+
+
+class ExtensionType:
+  """The base of Meridian's containers of tensors."""
 
 
 class errors:
@@ -79,9 +89,26 @@ def to_tensor(data, dtype=None):
   return np.array(data, dtype)
 
 
+def _batches(x, n_dims):
+  """`x` as Rust takes it: with one dimension for all batches, before the last `n_dims`."""
+  return np.ascontiguousarray(x, np.float64).reshape(-1, *x.shape[-n_dims:])
+
+
 def adstock_process(media, weights, n_times_output):
-  windows = np.stack([media[..., i : i + n_times_output, :] for i in range(weights.shape[-1])])
-  return np.einsum("...cw,w...gtc->...gtc", weights, windows, optimize=True)
+  out = _rust.adstock(_batches(media, 3), _batches(weights, 2), n_times_output)
+  return out.reshape(*weights.shape[:-2], media.shape[-3], n_times_output, media.shape[-1])
+
+
+def hill(media, ec, slope):
+  """Takes the place of `_hill` of `meridian.model.adstock_hill`."""
+  out = _rust.hill(_batches(media, 3), _batches(ec, 1), _batches(slope, 1))
+  return out.reshape(*slope.shape[:-1], *media.shape[-3:])
+
+
+def grid_row(media, power, weight, half, multiplier_power, multiplier, is_hill):
+  """What Rust sums by channel for a row of the grid of the optimizer."""
+  arrays = (*(_batches(x, 3) for x in (media, power, weight)), *(_batches(x, 1) for x in (half, multiplier_power)))
+  return np.array(_rust.grid_row(*arrays, multiplier.tolist(), is_hill.tolist()))
 
 
 def stabilize_rf_roi_grid(spend_grid, outcome_grid, n_rf_channels):
@@ -152,8 +179,41 @@ def _of_tensors(f):
 
 
 for _name in """absolute adstock_process arange argmax boolean_mask broadcast_to cast concatenate cumsum
-    divide divide_no_nan einsum equal exp expand_dims fill gather get_indices_where is_finite is_nan
+    divide divide_no_nan einsum equal exp expand_dims fill gather get_indices_where hill is_finite is_nan
     log maximum minimum nanmean nanmedian nansum nanvar one_hot ones ones_like reduce_any reduce_max reduce_mean
     reduce_min reduce_std reduce_sum repeat reshape roll searchsorted squeeze stack tile to_tensor transpose
     vectorized_map where zeros zeros_like""".split():
   globals()[_name] = _of_tensors(globals()[_name])
+
+_POOL = concurrent.futures.ThreadPoolExecutor(os.cpu_count())
+
+
+def by_draws(f, n_dims, combine, n_draws=10):
+  """`f`, but in parallel for a few draws at a time, so that its arrays also fit in the processor's cache.
+
+  `n_dims` has the arguments that are `[chain, draw, ...]`, or an `ExtensionType` of such, and their number of
+  dimensions. With fewer, they are the same for all draws. `combine` puts the results together, from them and
+  their numbers of draws.
+  """
+  signature = inspect.signature(f)
+
+  def part(x, n, draws):
+    if isinstance(x, ExtensionType):
+      x = copy.copy(x)
+      vars(x).update({k: v[:, draws] for k, v in vars(x).items() if v is not None})
+      return x
+    return x[:, draws] if x.ndim == n else x
+
+  @functools.wraps(f)
+  def wrapped(*args, **kwargs):
+    arguments = signature.bind(*args, **kwargs).arguments
+    first = arguments[next(iter(n_dims))]
+    arrays = [x for x in vars(first).values() if x is not None] if isinstance(first, ExtensionType) else [first]
+    if any(x.ndim < 3 for x in arrays) or not arrays:
+      return f(*args, **kwargs)  # Without chains, or without parameters.
+    n = arrays[0].shape[1]
+    parts = [slice(i, min(i + n_draws, n)) for i in range(0, n, n_draws)]
+    of = lambda draws: arguments | {name: part(arguments[name], n, draws) for name, n in n_dims.items()}
+    return combine(list(_POOL.map(lambda draws: f(**of(draws)), parts)), [x.stop - x.start for x in parts])
+
+  return wrapped
