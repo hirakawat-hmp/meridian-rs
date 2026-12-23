@@ -10,6 +10,7 @@
 """
 
 import functools
+import importlib.util
 import inspect
 import json
 import os
@@ -21,11 +22,13 @@ import arviz as az
 import numpy as np
 from tensorflow_probability import substrates
 
-from meridian_rs import _rust, backend
+from meridian_rs import _rust, backend, tensorflow_protos
 
 if "meridian" in sys.modules:
   raise ImportError("import meridian_rs before meridian")
 sys.path.insert(0, str(pathlib.Path(__file__).parent / "upstream"))
+if importlib.util.find_spec("tensorflow") is None:
+  tensorflow_protos.install()
 # The tests also use Meridian's own computations with JAX, to compare.
 if "MERIDIAN_RS_JAX" not in os.environ:
   # JAX divides by zero without a word.

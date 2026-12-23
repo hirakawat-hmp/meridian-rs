@@ -10,6 +10,7 @@ import reference
 from meridian.analysis import analyzer, optimizer, summarizer
 from meridian.analysis.review import reviewer
 from meridian.model.eda import meridian_eda
+from meridian.schema.serde import meridian_serde
 
 EXPECTED = np.load(reference.RESULTS)
 
@@ -18,13 +19,25 @@ def of(prefix):
   return {k.removeprefix(prefix): EXPECTED[k] for k in EXPECTED.files if k.startswith(prefix)}
 
 
-@pytest.mark.parametrize("case", reference.CASES)
-def test_results(case):
-  mmm, _ = reference.model_of(case, of(f"{case}/draws/"))
+def check_results(mmm, case):
   found, expected = reference.results(mmm), of(f"{case}/results/")
   assert set(found) == set(expected)
   for k, x in expected.items():
     np.testing.assert_allclose(found[k], x, rtol=1e-7, atol=1e-7, err_msg=k)
+
+
+@pytest.mark.parametrize("case", reference.CASES)
+def test_results(case):
+  mmm, _ = reference.model_of(case, of(f"{case}/draws/"))
+  check_results(mmm, case)
+
+
+@pytest.mark.filterwarnings("error:The model was trained", "error:This model was serialized")
+def test_saved_model(tmp_path):
+  mmm = meridian_serde.load_meridian(str(reference.SAVED))
+  check_results(mmm, reference.SAVED.stem)
+  meridian_serde.save_meridian(mmm, f"{tmp_path}/model.binpb")
+  check_results(meridian_serde.load_meridian(f"{tmp_path}/model.binpb"), reference.SAVED.stem)
 
 
 def test_reports(tmp_path):
@@ -38,7 +51,7 @@ def test_reports(tmp_path):
 
 
 def test_nothing_else_is_imported():
-  code = "import sys, meridian_rs; from meridian.analysis import summarizer; print(*{'jax', 'tensorflow'} & {*sys.modules})"
+  code = "import sys, meridian_rs, meridian.schema; from meridian.analysis import summarizer; print(*{'jax', 'tensorflow'} & {*sys.modules})"
   assert subprocess.check_output([sys.executable, "-c", code], text=True).strip() == ""
 
 

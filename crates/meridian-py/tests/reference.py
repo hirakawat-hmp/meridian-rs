@@ -1,7 +1,7 @@
-"""Writes data/results.npz: results of Meridian itself, on JAX, for `test_results.py`.
+"""Writes data/: results and a saved model of Meridian itself, on JAX, for `test_results.py`.
 
 Run from this directory:
-  uv run --python 3.12 --with google-meridian==2.3.0 reference.py
+  uv run --python 3.12 --with 'google-meridian[schema]==2.3.0' reference.py
 """
 
 import pathlib
@@ -11,6 +11,7 @@ import arviz as az
 import numpy as np
 
 RESULTS = pathlib.Path(__file__).parent / "data" / "results.npz"
+SAVED = RESULTS.with_name("national_treatment.binpb")
 CASES = [
     "national_treatment", "geo_options", "treatment_options", "organic_unsaturated", "organic_frequency", "changepoints"]
 
@@ -67,10 +68,14 @@ def results(mmm):
 
 
 if __name__ == "__main__":
+  from meridian.schema.serde import meridian_serde
+
+  RESULTS.parent.mkdir(exist_ok=True)
   out = {}
   for case in CASES:
     mmm, draws = model_of(case)
     out |= {f"{case}/draws/{k}": x for k, x in draws.items()}
     out |= {f"{case}/results/{k}": x for k, x in results(mmm).items()}
-  RESULTS.parent.mkdir(exist_ok=True)
+    if case == SAVED.stem:
+      meridian_serde.save_meridian(mmm, str(SAVED))
   np.savez_compressed(RESULTS, **out)

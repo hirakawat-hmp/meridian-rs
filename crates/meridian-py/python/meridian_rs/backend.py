@@ -3,12 +3,14 @@
 Only what Meridian uses is here, as its JAX backend has it.
 """
 
+import ast
 import concurrent.futures
 import copy
 import enum
 import functools
 import inspect
 import os
+import pathlib
 from typing import Any
 
 import numpy as np
@@ -141,19 +143,28 @@ class RNGHandler:
     return RNGHandler(self._rng.integers(2**31))
 
 
+# Those of Meridian itself, as they don't use JAX.
+_file = pathlib.Path(__file__).parent / "upstream/meridian/backend/__init__.py"
+_functions = [f for f in ast.parse(_file.read_text("utf-8")).body
+              if getattr(f, "name", None) in ("_jax_make_tensor_proto", "_jax_make_ndarray")]
+exec(compile(ast.Module(_functions, []), _file, "exec"))
+make_tensor_proto, make_ndarray = _jax_make_tensor_proto, _jax_make_ndarray  # noqa: F821
+
+
 def xla_windowed_adaptive_nuts(**_):
   raise NotImplementedError("sampling is in Rust")
 
 
 class ComputationBackend(enum.IntEnum):
-  COMPUTATION_BACKEND_UNSPECIFIED = 0
+  JAX = 2
 
 
 class ComputationPrecision(enum.IntEnum):
   FLOAT64 = 2
 
 
-computation_backend = lambda: ComputationBackend.COMPUTATION_BACKEND_UNSPECIFIED
+# What a saved model says, and Meridian warns if it differs. The results are the same as with JAX.
+computation_backend = lambda: ComputationBackend.JAX
 computation_precision = lambda: ComputationPrecision.FLOAT64
 
 

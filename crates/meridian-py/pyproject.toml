@@ -9,12 +9,13 @@ dynamic = ["version"]
 description = "Google Meridian without JAX and TensorFlow, sampling in Rust. Unofficial."
 license = "Apache-2.0"
 requires-python = ">=3.10"
-# Those of google-meridian 2.3.0, without JAX and TensorFlow.
+# Those of google-meridian[schema] 2.3.0, without JAX and TensorFlow.
 dependencies = [
   "altair>=5",
   "arviz<0.20.0",
   "babel",
   "bidict",
+  "googleapis-common-protos",
   "immutabledict",
   "joblib",
   "markupsafe",
@@ -22,7 +23,9 @@ dependencies = [
   "natsort>=7.1.1,<8",
   "numpy>=2.0.2,<2.4.0",
   "pandas>=2.2.2,<3",
+  "protobuf>=5.29",
   "scipy>=1.13.1,<2",
+  "semver",
   "statsmodels>=0.14.5,<0.15",
   "tfp-nightly==0.26.0.dev20260130",
   "tqdm",
