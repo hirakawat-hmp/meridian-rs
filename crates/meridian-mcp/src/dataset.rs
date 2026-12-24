@@ -12,6 +12,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::dashboard::SITE;
 use crate::error::{Error, Result};
 use crate::store::{NOW, Store, from_json, new_id};
 
@@ -22,12 +23,15 @@ const MAX_DEPTH: usize = 6;
 /// Folders whose files may be read, and whether only `meridian-*` ones.
 fn folders(store: &Store) -> Vec<(PathBuf, bool)> {
     let of = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let candidates = [
-        (of("CLAUDE_PROJECT_DIR"), false),
-        (of("MERIDIAN_DATA_DIR"), false),
-        (Some(store.home.join("inbox")), false),
-        (std::env::home_dir().map(|h| h.join("Downloads")), true),
-    ];
+    let mut candidates = vec![(Some(store.home.join("inbox")), false)];
+    // Over HTTP, the caller may be on another computer.
+    if SITE.get().is_none() {
+        candidates.extend([
+            (of("CLAUDE_PROJECT_DIR"), false),
+            (of("MERIDIAN_DATA_DIR"), false),
+            (std::env::home_dir().map(|h| h.join("Downloads")), true),
+        ]);
+    }
     let resolved = |(path, prefixed): (Option<PathBuf>, bool)| Some((path?.canonicalize().ok()?, prefixed));
     candidates.into_iter().filter_map(resolved).collect()
 }

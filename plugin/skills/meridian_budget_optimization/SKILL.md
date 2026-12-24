@@ -49,7 +49,10 @@ anything else.
     *   **Period**: whose spend and response to use (default: all dates). For a
         plan of a quarter, a recent or similar period is often better. If the
         user has planned media, spend or unit costs for dates to come, write
-        them to a CSV and pass it as `plan_path`.
+        them to `meridian-plan.csv` in the project and pass it as `plan_path`.
+        If your code runs in the cloud or in a sandbox, as in a chat in Claude
+        Desktop, give the file to the user to save in the downloads folder, and
+        find its path with `find_csv`.
     *   **Geos**: whose spend to split (default: all geos).
     *   **Frequency**: whether channels with reach and frequency also move to
         their best frequency (default: yes).

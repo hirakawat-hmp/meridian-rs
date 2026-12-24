@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::path::{Path, PathBuf};
 
 use meridian::analysis::Scope;
 use meridian::data::{Columns, InputData};
@@ -10,6 +11,7 @@ use meridian::eda::Eda;
 use meridian::optimize::optimize;
 use serde_json::{Map, Value, json};
 
+use crate::dashboard::SITE;
 use crate::dataset::{Dataset, allowed};
 use crate::error::{Error, Result};
 use crate::fit::{Fitted, Spec};
@@ -18,7 +20,8 @@ use crate::pptx;
 use crate::slide::{Page, fit};
 use crate::store::{Store, from_json, new_id};
 use crate::tools::{
-    CreateEdaReport, CreateReport, ResultKind, eda_stages, options, results as results_of, shorten, to_json,
+    CreateEdaReport, CreateReport, ExportForPython, ResultKind, eda_stages, options, results as results_of,
+    shorten, to_json,
 };
 
 pub const TEMPLATE: &str = include_str!("report.html");
@@ -112,17 +115,63 @@ fn write(
     };
     // In a script element, only `<` could end the data early.
     let text = data.to_string().replace('<', "\\u003c");
-    let time: String = store.db.query_row("SELECT strftime('%Y%m%dT%H%M%SZ', 'now')", [], |r| r.get(0))?;
-    // Two reports of the same second need two names.
-    let path = store.home.join("reports").join(format!("{id}-{time}-{}.html", &new_id()[..4]));
+    let path = new_path(store, id, "html")?;
     fs::write(&path, [HEAD, before, &text, after].concat())?;
+    let place = |path: &Path| place(path, data["project"]["id"].as_str());
     if is_own {
-        return Ok(json!({ "path": path }));
+        return Ok(json!({ "path": place(&path) }));
     }
     let pptx_path = path.with_extension("pptx");
     fs::write(&pptx_path, pptx::write(&pages, &format!("{title} {name}"), &footer, warning))?;
     let n_pages = pages.len();
-    Ok(json!({ "path": path, "pptx_path": pptx_path, "n_pages": n_pages }))
+    Ok(json!({ "path": place(&path), "pptx_path": place(&pptx_path), "n_pages": n_pages }))
+}
+
+fn new_path(store: &Store, id: &str, extension: &str) -> Result<PathBuf> {
+    let time: String = store.db.query_row("SELECT strftime('%Y%m%dT%H%M%SZ', 'now')", [], |r| r.get(0))?;
+    // Two reports of the same second need two names.
+    Ok(store.home.join("reports").join(format!("{id}-{time}-{}.{extension}", &new_id()[..4])))
+}
+
+/// Over HTTP, a path would be of no use to the caller.
+fn place(path: &Path, project_id: Option<&str>) -> Value {
+    match (SITE.get(), path.file_name(), project_id) {
+        (Some(site), Some(file), Some(project)) => {
+            json!(format!("{site}/projects/{project}/reports/{}", file.display()))
+        }
+        _ => json!(path),
+    }
+}
+
+/// One file for Python's Meridian for each model, that of the KPI first.
+pub fn export(store: &Store, args: ExportForPython) -> Result<Value> {
+    let (id, fitted) = match (args.model_id, args.dataset_id, args.spec) {
+        (Some(id), None, None) => (id.clone(), Fitted::load(store, &id)?),
+        (None, Some(id), spec) => (id.clone(), Fitted::before_fit(store, &id, &spec.unwrap_or_default())?),
+        _ => return Err(Error::invalid("give either a model_id, or a dataset_id and its spec")),
+    };
+    let sql = "SELECT d.project_id FROM datasets d LEFT JOIN runs r ON r.dataset_id = d.id
+               LEFT JOIN models m ON m.run_id = r.id WHERE ?1 IN (d.id, m.id)";
+    let project: String = store.db.query_row(sql, [&id], |r| r.get(0))?;
+    let mediator = fitted.mediator.iter().map(|(name, model, chains)| (name.as_str(), model, chains));
+    let mut files = vec![];
+    for (name, model, chains) in std::iter::once(("kpi", &fitted.model, &fitted.chains)).chain(mediator) {
+        let path = new_path(store, &id, "binpb")?;
+        fs::write(&path, model.to_python(chains)?)?;
+        files.push(json!({ "model": name, "path": place(&path, Some(&project)) }));
+    }
+    let data = &fitted.model.data;
+    let paid = data.channels.iter().map(|c| (&c.media, &c.frequency));
+    let media = paid.chain(data.organic_media.iter().map(|c| (&c.media, &c.frequency)));
+    let mut reach = media.filter(|(_, frequency)| frequency.is_some()).flat_map(|(reach, _)| reach);
+    let mut out = json!({ "files": files });
+    if reach.any(|r| r.fract() != 0.0) {
+        out["warning"] = json!(
+            "the format has whole numbers for reach, so it was rounded: results in Python may differ a little, \
+             and much if reach is in a unit such as thousands"
+        );
+    }
+    Ok(out)
 }
 
 /// What a report on a dataset before the fit can show.

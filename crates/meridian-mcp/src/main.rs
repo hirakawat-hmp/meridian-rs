@@ -1,5 +1,6 @@
 //! Marketing mix modeling with the `meridian` engine, for Claude: an MCP server on stdio.
 //! `worker <run_id>` is the process that fits a model, `dashboard` the one that serves pages.
+//! `serve` has the MCP server and the pages over HTTP.
 
 mod dashboard;
 mod dataset;
@@ -19,7 +20,9 @@ fn main() -> std::process::ExitCode {
         [] => tools::serve().map_err(|e| e.to_string()),
         ["worker", run_id] => fit::work(run_id).map_err(|e| e.to_string()),
         ["dashboard"] => dashboard::run().map_err(|e| e.to_string()),
-        _ => Err("usage: meridian-mcp [worker <run_id> | dashboard]".to_string()),
+        ["serve"] => dashboard::serve_all("127.0.0.1:47800").map_err(|e| e.to_string()),
+        ["serve", address] => dashboard::serve_all(address).map_err(|e| e.to_string()),
+        _ => Err("usage: meridian-mcp [serve [<ip>:<port>] | worker <run_id> | dashboard]".to_string()),
     };
     // Standard output is for MCP messages alone.
     match result {

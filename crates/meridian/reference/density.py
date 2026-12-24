@@ -166,10 +166,13 @@ def merge_changepoints(ctx, values):
 
 
 def evaluate(data, model_spec, n_points=3):
+  return evaluate_model(model.Meridian(input_data=data, model_spec=model_spec), n_points)
+
+
+def evaluate_model(mmm, n_points):
   import jax
 
-  mmm = model.Meridian(input_data=data, model_spec=model_spec)
-  ctx = mmm.model_context
+  ctx, model_spec = mmm.model_context, mmm.model_spec
   density = posterior_sampler.PosteriorMCMCSampler(model_context=ctx)._get_joint_dist_sampling()
   n_geos, n_media, n_controls = ctx.n_geos, ctx.n_media_channels, ctx.n_controls
   national = n_geos == 1
@@ -260,10 +263,10 @@ def evaluate(data, model_spec, n_points=3):
   return points
 
 
-if __name__ == "__main__":
-  assert backend.float_dtype == np.float64, "run with MERIDIAN_BACKEND=jax"
+def cases(evaluate=evaluate):
+  """By name, what `evaluate` makes of the data and settings of a model."""
   sampled_slope = prior_distribution.PriorDistribution(slope_m=backend.tfd.LogNormal(np.float64(0.2), np.float64(0.4)))
-  cases = {
+  return {
       "national": evaluate(load_data(geo=False), spec.ModelSpec()),
       "geo": evaluate(load_data(geo=True), spec.ModelSpec(), n_points=2),
       "geo_normal_effects": evaluate(
@@ -378,4 +381,8 @@ if __name__ == "__main__":
           load_data(geo=True, media_only_dates=5, n_treatments=1),
           spec.ModelSpec(knots=10, allows_negative_aggregate_baseline=False)),
   }
-  (DATA / "density.json").write_text(json.dumps(cases).replace("NaN", "null"))
+
+
+if __name__ == "__main__":
+  assert backend.float_dtype == np.float64, "run with MERIDIAN_BACKEND=jax"
+  (DATA / "density.json").write_text(json.dumps(cases()).replace("NaN", "null"))

@@ -281,6 +281,14 @@ impl Fitted {
         Ok(Fitted { mapping: dataset.mapping, model: models.main, chains: file.chains, mediator })
     }
 
+    /// Without any draws.
+    pub fn before_fit(store: &Store, dataset_id: &str, spec: &Spec) -> Result<Self> {
+        let dataset = Dataset::load(store, dataset_id)?;
+        let models = Models::new(&dataset.data()?, spec)?;
+        let mediator = models.mediator.map(|(name, model)| (name, model, vec![]));
+        Ok(Fitted { mapping: dataset.mapping, model: models.main, chains: vec![], mediator })
+    }
+
     /// Of the whole funnel, if there is one.
     pub fn analyzer(&self) -> Result<Analyzer<'_>> {
         let main = Analyzer::new(&self.model, &self.chains)?;

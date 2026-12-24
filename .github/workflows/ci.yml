@@ -19,3 +19,24 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: cargo test --workspace --locked
+
+  python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install ./crates/meridian-py pytest pytest-xdist
+      - run: pytest -n auto crates/meridian-py/tests
+      # The rest compares with Meridian's own computations.
+      - run: pip install "tfp-nightly[substrates-jax]==0.26.0.dev20260130" "jax<1"
+      - run: MERIDIAN_RS_JAX=1 pytest -n auto crates/meridian-py/tests/test_sampling.py
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build .

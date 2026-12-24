@@ -105,12 +105,12 @@ struct Dashboard {
 
 impl Dashboard {
     /// Status, headers and body.
-    fn send(&self, line: &str, host: &str, origin: &str, body: &str) -> (u16, String, String) {
+    fn send(&self, line: &str, host: &str, headers: &str, body: &str) -> (u16, String, String) {
         let mut stream = TcpStream::connect(&self.host).unwrap();
         let length = body.len();
         write!(
             stream,
-            "{line} HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\nContent-Length: {length}\r\n\
+            "{line} HTTP/1.1\r\nHost: {host}\r\n{headers}\r\nContent-Length: {length}\r\n\
              Connection: close\r\n\r\n{body}"
         )
         .unwrap();
@@ -122,7 +122,7 @@ impl Dashboard {
     }
 
     fn own(&self, line: &str, body: &str) -> (u16, String, String) {
-        self.send(line, &self.host, &format!("http://{}", self.host), body)
+        self.send(line, &self.host, &format!("Origin: http://{}", self.host), body)
     }
 }
 
@@ -178,7 +178,7 @@ fn a_funnel_from_file_to_budget() {
     let home = new_home("funnel");
     let mut server = Server::start(&home);
     let tools = server.request("tools/list", json!({}));
-    assert_eq!(tools["tools"].as_array().unwrap().len(), 14);
+    assert_eq!(tools["tools"].as_array().unwrap().len(), 15);
 
     let files = server.ok("find_csv", json!({}));
     let funnel = |f: &&Value| f["path"].as_str().unwrap().ends_with("geo_full_funnel_data.csv");
@@ -300,6 +300,17 @@ fn a_funnel_from_file_to_budget() {
         assert_eq!(dashboard.own(&format!("GET /projects/{project}/reports/{file}"), "").0, 404);
     }
 
+    // For Python. See `reference/export.py` of the engine on what is in the files.
+    let export = server.ok("export_for_python", json!({ "model_id": model_id }));
+    let models = export["files"].as_array().unwrap().iter().map(|f| &f["model"]);
+    assert_eq!(models.collect::<Vec<_>>(), ["kpi", "Branded"]);
+    for file in export["files"].as_array().unwrap() {
+        assert!(std::fs::metadata(file["path"].as_str().unwrap()).unwrap().len() > 0);
+    }
+    let neither =
+        server.error("export_for_python", json!({ "model_id": model_id, "dataset_id": dataset_id }));
+    assert_eq!(neither["error"], "invalid_input");
+
     // The scenario planner starts from the results, and its advice is that of the tool.
     let post = |what: &str, body: Value| {
         let line = format!("POST /api/models/{}/{what}", model_id.as_str().unwrap());
@@ -363,9 +374,9 @@ fn a_run_can_be_cancelled_or_die() {
     let dashboard = open_dashboard(&mut server, json!({}));
     let line = format!("POST /api/runs/{}/cancel", run_id.as_str().unwrap());
     // As other sites would.
-    let own = format!("http://{}", dashboard.host);
-    assert_eq!(dashboard.send(&line, &dashboard.host, "http://example.com", "").0, 403);
-    assert_eq!(dashboard.send(&line, "example.com", "http://example.com", "").0, 403);
+    let own = format!("Origin: http://{}", dashboard.host);
+    assert_eq!(dashboard.send(&line, &dashboard.host, "Origin: http://example.com", "").0, 403);
+    assert_eq!(dashboard.send(&line, "example.com", "Origin: http://example.com", "").0, 403);
     assert_eq!(dashboard.send("GET /api/projects", "example.com", &own, "").0, 403);
     let projects: Value = serde_json::from_str(&dashboard.own("GET /api/projects", "").2).unwrap();
     assert!(projects[0]["running"].is_number() && projects[0]["n_datasets"] == 1, "{projects}");
@@ -577,4 +588,90 @@ fn reports_on_awkward_data() {
     let reports = server.ok("list_items", json!({ "kind": "reports" }));
     let on_data = reports["items"].as_array().unwrap().iter().filter(|r| r["dataset_id"].is_string());
     assert_eq!((on_data.count(), reports["items"].as_array().unwrap().len()), (2, 6));
+}
+
+/// Of `serve`, on a free port of this computer.
+fn serve(home: &Path, address: &str, settings: &[(&str, &str)]) -> Child {
+    Command::new(env!("CARGO_BIN_EXE_meridian-mcp"))
+        .args(["serve", address])
+        .env("MERIDIAN_HOME", home)
+        .env("MERIDIAN_DATA_DIR", data_dir())
+        .env_remove("MERIDIAN_TOKEN")
+        .env_remove("MERIDIAN_URL")
+        .envs(settings.iter().copied())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+#[test]
+fn tools_and_pages_over_http() {
+    let home = new_home("http");
+    assert!(!serve(&home, "0.0.0.0:0", &[]).wait().unwrap().success());
+    assert!(!serve(&home, "127.0.0.1:0", &[("MERIDIAN_URL", "example.com")]).wait().unwrap().success());
+
+    let settings = [("MERIDIAN_TOKEN", "secret"), ("MERIDIAN_URL", "https://example.com/")];
+    let mut child = serve(&home, "127.0.0.1:0", &settings);
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    let (site, address) = line.trim().split_once(' ').unwrap();
+    assert_eq!(site, "https://example.com");
+    let http = std::mem::ManuallyDrop::new(Dashboard { host: address.into() });
+
+    let bearer = "Accept: application/json, text/event-stream\r\nContent-Type: application/json\r\n\
+                  Authorization: Bearer secret";
+    let call = |tool: &str, arguments: Value| {
+        let params = json!({ "name": tool, "arguments": arguments });
+        let message = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params });
+        let (status, _, body) = http.send("POST /mcp", "example.com", bearer, &message.to_string());
+        assert_eq!(status, 200, "{body}");
+        let data = body.lines().find_map(|l| l.strip_prefix("data: {")).unwrap();
+        let answer: Value = serde_json::from_str(&format!("{{{data}")).unwrap();
+        answer["result"]["structuredContent"].clone()
+    };
+
+    // Who may ask, and from where.
+    let own = format!("{bearer}\r\nOrigin: http://{address}");
+    // `any:secret` and `any:other`
+    let (basic, wrong) = ("Authorization: Basic YW55OnNlY3JldA==", "Authorization: Basic YW55Om90aGVy");
+    for (line, host, headers, expected) in [
+        ("GET /api/projects", address, bearer, 200),
+        ("GET /api/projects", "example.com", basic, 200),
+        ("GET /api/projects", address, wrong, 401),
+        ("GET /", address, "X: x", 401),
+        ("POST /mcp", address, "X: x", 401),
+        ("POST /mcp", address, "Authorization: Bearer other", 401),
+        ("POST /mcp", "example.org", bearer, 403),
+        ("POST /mcp", address, &format!("{bearer}\r\nOrigin: https://example.org"), 403),
+        ("POST /api/inbox/a.csv", address, bearer, 403),
+        ("POST /api/inbox/a.csv", address, &own, 200),
+        ("POST /api/stop", address, &own, 404),
+    ] {
+        assert_eq!(http.send(line, host, headers, "").0, expected, "{line} {host} {headers}");
+    }
+    let (_, head, _) = http.send("GET /", address, "X: x", "");
+    assert!(head.contains("www-authenticate: Basic"), "{head}");
+
+    // Only the inbox can be read, and results name places by URL.
+    let source = data_dir().join("geo_full_funnel_data.csv");
+    assert_eq!(call("preview_file", json!({ "path": source }))["error"], "not_allowed");
+    let csv = std::fs::read_to_string(source).unwrap();
+    assert_eq!(http.send("POST /api/inbox/funnel.csv", address, &own, &csv).0, 200);
+    let files = call("find_csv", json!({}))["files"].as_array().unwrap().clone();
+    assert_eq!(files.len(), 2);
+    let path =
+        files.iter().find(|f| f["path"].as_str().unwrap().ends_with("funnel.csv")).unwrap()["path"].clone();
+    let args = json!({ "project": "Demo", "path": path, "name": "Funnel", "mapping": funnel_mapping() });
+    let dataset = call("register_dataset", args);
+    let shown = call("open_dashboard", json!({ "project_id": dataset["project_id"] }));
+    let page = format!("{site}/projects/{}", dataset["project_id"].as_str().unwrap());
+    assert_eq!(shown, json!({ "url": page, "opened": false }));
+    let report = call("create_eda_report", json!({ "dataset_id": dataset["dataset_id"] }));
+    let export = call("export_for_python", json!({ "dataset_id": dataset["dataset_id"] }));
+    for path in [&report["path"], &report["pptx_path"], &export["files"][0]["path"]] {
+        let path = path.as_str().unwrap().strip_prefix(site).unwrap();
+        assert_eq!(http.send(&format!("GET {path}"), address, bearer, "").0, 200);
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
 }

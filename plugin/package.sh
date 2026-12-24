@@ -1,5 +1,5 @@
 #!/bin/sh
-# Makes target/dist/meridian-mcp.mcpb and the plugin that contains it.
+# Makes target/dist/meridian-mcp.mcpb, the plugin that contains it, and the skills for Claude Desktop.
 # usage: plugin/package.sh <folder with meridian-mcp (Mac), meridian-mcp.exe (Windows) or both>
 set -eu
 binaries=$(cd "$1" && pwd)
@@ -22,7 +22,7 @@ add meridian-mcp.exe win32
 jq --arg v "$version" --argjson p "$platforms" '.version = $v | .compatibility.platforms = $p' \
   plugin/manifest.json > "$dist/mcpb/manifest.json"
 cp LICENSE "$dist/mcpb/"
-python3 plugin/licenses.py > "$dist/mcpb/THIRD_PARTY_LICENSES.txt"
+python3 plugin/licenses.py meridian-mcp > "$dist/mcpb/THIRD_PARTY_LICENSES.txt"
 (cd "$dist/mcpb" && zip -qrX ../meridian-mcp.mcpb .)
 
 cp -R plugin/.claude-plugin plugin/skills LICENSE UPSTREAM.md "$dist/plugin/"
@@ -31,4 +31,12 @@ jq --arg v "$version" '.version = $v | .mcpServers = "./meridian-mcp.mcpb"' \
   plugin/.claude-plugin/plugin.json > "$dist/plugin/.claude-plugin/plugin.json"
 (cd "$dist/plugin" && zip -qrX ../meridian-mcp-plugin.zip . -x '*.DS_Store')
 rm -r "$dist/mcpb"
+
+for skill in plugin/skills/*; do
+  name=$(basename "$skill" | tr _ -) # The upload needs a folder named like the skill.
+  cp -R "$skill" "$dist/$name"
+  cp LICENSE "$dist/$name/"
+  (cd "$dist" && zip -qrX "$name.zip" "$name" -x '*.DS_Store')
+  rm -r "${dist:?}/$name"
+done
 echo "$dist: $platforms"

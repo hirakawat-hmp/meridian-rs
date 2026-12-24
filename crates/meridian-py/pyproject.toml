@@ -1,0 +1,38 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "build_upstream"
+backend-path = ["."]
+
+[project]
+name = "meridian-rs"
+dynamic = ["version"]
+description = "Google Meridian without JAX and TensorFlow, sampling in Rust. Unofficial."
+license = "Apache-2.0"
+requires-python = ">=3.11" # Meridian says 3.10, but its code has `enum.StrEnum`.
+# Those of google-meridian[schema] 2.3.0, without JAX and TensorFlow.
+dependencies = [
+  "altair>=5",
+  "arviz<0.20.0",
+  "babel",
+  "bidict",
+  "googleapis-common-protos",
+  "immutabledict",
+  "joblib",
+  "markupsafe",
+  "matplotlib<3.11.0",
+  "natsort>=7.1.1,<8",
+  "numpy>=2.0.2,<2.4.0",
+  "pandas>=2.2.2,<3",
+  "protobuf>=5.29",
+  "scipy>=1.13.1,<2",
+  "semver",
+  "statsmodels>=0.14.5,<0.15",
+  "tfp-nightly==0.26.0.dev20260130",
+  "tqdm",
+  "xarray",
+]
+
+[tool.maturin]
+python-source = "python"
+module-name = "meridian_rs._rust"
+include = ["python/meridian_rs/upstream/**/*", "python/meridian_rs/THIRD_PARTY_LICENSES.txt"]

@@ -10,7 +10,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 mod coordinates;
+mod export;
 use coordinates::Coordinates;
+pub use export::Variable;
 
 use crate::Result;
 use crate::data::{InputData, Media, Series, mean};
@@ -274,6 +276,8 @@ pub struct Model {
     /// The fitted model, if this one is that model on the dates of a plan.
     pub(crate) fitted: Option<Box<Model>>,
     pub data: InputData,
+    /// With automatic knots chosen.
+    spec: ModelSpec,
     pub(crate) n_geos: usize,
     pub(crate) n_times: usize,
     pub(crate) n_media_times: usize,
@@ -641,6 +645,7 @@ impl Model {
         let mut model = Model {
             fitted: None,
             data: data.clone(),
+            spec: ModelSpec { knots: chosen_knots, ..spec.clone() },
             n_geos,
             n_times,
             n_media_times,
@@ -802,7 +807,7 @@ impl Model {
             self.place_knots(&mut theta, |limit, _, low| limit.prior(low).sample(&mut rng));
             theta
         };
-        ChainDraws { draws: (0..n_draws).map(|_| draw()).collect(), n_divergent: 0 }
+        ChainDraws { draws: (0..n_draws).map(|_| draw()).collect(), ..Default::default() }
     }
 
     /// Log posterior density of the unbounded vector `q`, up to a constant.

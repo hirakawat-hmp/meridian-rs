@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use meridian::analysis::{Analyzer, ChangingEffect, Scope};
@@ -23,6 +24,8 @@ use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ServerCapabilities, ServerConfig,
 };
 use rmcp::service::RequestContext;
+use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
+use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -41,9 +44,16 @@ the KPI and the role of each column, register_dataset, run_eda, agree on the mod
 it ends, get_results (kind health first: do not use results of a model that did not converge), then \
 optimize_budget or create_report. If data must be reshaped, write a CSV whose name starts with `meridian-` with a script and \
 pass its path. Never write data values into arguments.";
+const OVER_HTTP: &str = "
+
+This server is reached over HTTP and may run on another computer. It reads only its own inbox, so no path of \
+the user's computer works. For a new or reshaped CSV, call open_dashboard and ask the user to drop the file on a \
+page of the dashboard; find_csv then lists it. open_dashboard, create_report, create_eda_report and export_for_python return URLs: \
+give them to the user. template_path cannot be used. If the browser asks to sign in, any user name works, and the password is the token of \
+the server.";
 
 #[derive(Clone)]
-struct Server {
+pub struct Server {
     router: ToolRouter<Self>,
 }
 
@@ -246,6 +256,17 @@ pub struct CreateEdaReport {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct ExportForPython {
+    /// A fitted model, with its data, settings and draws. Either this or `dataset_id`.
+    pub model_id: Option<String>,
+    /// A dataset that is not fitted yet.
+    pub dataset_id: Option<String>,
+    /// As in run_eda. Only with `dataset_id`.
+    pub spec: Option<Spec>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct OpenDashboard {
     /// The project to show. All of them if left out.
     project_id: Option<String>,
@@ -389,6 +410,13 @@ impl Server {
     )]
     fn create_eda_report(&self, Parameters(args): Parameters<CreateEdaReport>) -> CallToolResult {
         answer(|store| report::create_eda(store, args))
+    }
+
+    #[tool(
+        description = "Writes a model, or a dataset before the fit, as a file that Google's Python package reads, to look at the data and the results there without fitting again. A full funnel gives one file for each of its two models, and Python knows no link between them. In Python 3.10 or later: `pip install \"google-meridian[schema]==2.3.0\"`, then `from meridian.schema.serde import meridian_serde` and `mmm = meridian_serde.load_meridian(path)`. `mmm.input_data` has the data, and `Analyzer`, `Summarizer` and the rest take `mmm` as usual"
+    )]
+    fn export_for_python(&self, Parameters(args): Parameters<ExportForPython>) -> CallToolResult {
+        answer(|store| report::export(store, args))
     }
 
     #[tool(
@@ -583,7 +611,8 @@ pub fn to_json(value: &impl serde::Serialize) -> Value {
 
 /// Runs a tool. An error is a result as well, so that Claude can read it.
 fn answer(tool: impl FnOnce(&Store) -> Result<Value>) -> CallToolResult {
-    match caught(|| Store::open().and_then(|store| tool(&store))) {
+    // Over HTTP, others must be answered in the meantime.
+    match tokio::task::block_in_place(|| caught(|| Store::open().and_then(|store| tool(&store)))) {
         Ok(mut value) => {
             shorten(&mut value);
             CallToolResult::structured(value)
@@ -620,8 +649,12 @@ pub fn shorten(value: &mut Value) {
 #[tool_handler(router = self.router)]
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_instructions(INSTRUCTIONS)
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
+            match dashboard::SITE.get() {
+                Some(_) => [INSTRUCTIONS, OVER_HTTP].concat(),
+                None => INSTRUCTIONS.into(),
+            },
+        )
     }
 
     async fn call_tool(
@@ -652,6 +685,18 @@ impl ServerHandler for Server {
         }
         result
     }
+}
+
+/// The same tools over HTTP. Without sessions, so that clients do not notice a restart.
+pub fn over_http() -> StreamableHttpService<Server, LocalSessionManager> {
+    // The dashboard checks the host for both.
+    let config =
+        StreamableHttpServerConfig::default().with_legacy_session_mode(false).disable_allowed_hosts();
+    StreamableHttpService::new(
+        || Ok(Server { router: Server::tool_router() }),
+        Arc::<LocalSessionManager>::default(),
+        config,
+    )
 }
 
 #[tokio::main]

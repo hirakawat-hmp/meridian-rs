@@ -1,2 +1,7 @@
 .DS_Store
 /target
+__pycache__
+.pytest_cache
+*.so
+/crates/meridian-py/python/meridian_rs/upstream
+/crates/meridian-py/python/meridian_rs/THIRD_PARTY_LICENSES.txt

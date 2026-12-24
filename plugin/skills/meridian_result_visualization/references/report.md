@@ -28,6 +28,11 @@ file with the same pages. With a `template_path`, there is only the HTML file.
 2.  Change the copy, and pass it as `template_path`.
 3.  Open the report and look at it.
 
+If you cannot reach files on the user's computer, as in a chat in Claude Desktop,
+ask the user to attach `template.html` to the chat. It holds no data. Give your
+copy a name that starts with `meridian-`, have the user save it in the downloads
+folder, ask for its full path, and let the user look at the report.
+
 Rules:
 
 *   `{{MERIDIAN_DATA}}` must appear exactly once. It is replaced with JSON, so
