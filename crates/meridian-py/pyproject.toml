@@ -8,7 +8,7 @@ name = "meridian-rs"
 dynamic = ["version"]
 description = "Google Meridian without JAX and TensorFlow, sampling in Rust. Unofficial."
 license = "Apache-2.0"
-requires-python = ">=3.10"
+requires-python = ">=3.11" # Meridian says 3.10, but its code has `enum.StrEnum`.
 # Those of google-meridian[schema] 2.3.0, without JAX and TensorFlow.
 dependencies = [
   "altair>=5",

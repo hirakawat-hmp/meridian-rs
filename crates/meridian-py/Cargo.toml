@@ -1,6 +1,6 @@
 [package]
 name = "meridian-py"
-version = "0.1.0"
+version = "0.3.0" # As of meridian-mcp: they are released together.
 edition = "2024"
 license = "Apache-2.0"
 publish = false
@@ -15,5 +15,5 @@ doctest = false
 [dependencies]
 meridian = { path = "../meridian" }
 numpy = "0.30"
-pyo3 = { version = "0.30", features = ["abi3-py310"] }
+pyo3 = { version = "0.30", features = ["abi3-py311"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
