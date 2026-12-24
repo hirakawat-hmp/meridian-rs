@@ -21,6 +21,8 @@ Claudeに頼むだけで、CSVの確認、学習、予算の最適化、レポ�
 - **事前の知識の反映**: 地域実験やリフトテストの結果を、ROIの想定に変えて学習に使う
 - **予算の最適化**: 総額を固定した配分と、目標ROIからの逆算。将来の計画の予測、一部の地域だけの配分、国別など複数のモデルで共有する予算にも対応する
 - **レポート**: ネットにつながらなくても開けるHTMLと、文字や図形を編集できるPowerPointを、同じ内容で作る
+- **Pythonへの書き出し**: 学習したモデルや学習前のデータを、本家のPython版がそのまま読める形式で書き出す。学習し直さずに、本家の分析や可視化を使える
+- **Pythonから使う**: 本家を使う今のコードが、`import meridian_rs as meridian` を足すだけで、本家、JAX、TensorFlowをインストールせずに動く。学習はRustで速い
 - **管理画面**: 学習の進み具合を見て、広告費をスライダーで動かして見込みを比べる
 
 <picture>
@@ -78,23 +80,76 @@ Claude Desktopでは、次の4つのスキルも入れると、分析の進め�
 | 地域別、検索量が統制変数 | 21秒 | 25分 | 63〜74倍 |
 | 地域別、フルファネル | 30秒 | 41分 | 63〜96倍 |
 
-<sub>[GitHub Actionsの標準のLinux環境](https://github.com/hirakawat-hmp/meridian-rs/actions/runs/51074003852)(4スレッド)で、乱数を変えて3回ずつ測りました。時間とメモリは中央値、倍率は3回の幅です。どちらもCPUだけを使い、4チェーン、準備1,000回、保存4,000回、倍精度です。GPUで動かした本家とは比べていません。本家は2.3.0(JAX 0.12.2)で、時間にはJAXのコンパイルを、メモリにはPythonとJAXの読み込みを含みます。オーガニックメディアの2つは、値引きなどの施策の列を外して比べました。検索量を統制変数にしたモデルとフルファネルでは、1回の学習から得られる実質的なサンプル数(最小ESS)が、本家の5〜7割と少なめです。[変更前の版も含めた計測](https://github.com/hirakawat-hmp/meridian-rs/actions/runs/51037238365)もあります。</sub>
+<sub>[GitHub Actionsの標準のLinux環境](docs/benchmark/2026-12-22.md)(4スレッド)で、乱数を変えて3回ずつ測りました。時間とメモリは中央値、倍率は3回の幅です。どちらもCPUだけを使い、4チェーン、準備1,000回、保存4,000回、倍精度です。GPUで動かした本家とは比べていません。本家は2.3.0(JAX 0.12.2)で、時間にはJAXのコンパイルを、メモリにはPythonとJAXの読み込みを含みます。オーガニックメディアの2つは、値引きなどの施策の列を外して比べました。検索量を統制変数にしたモデルとフルファネルでは、1回の学習から得られる実質的なサンプル数(最小ESS)が、本家の5〜7割と少なめです。[変更前の版も含めた計測](docs/benchmark/2026-12-22-before-after.md)もあります。</sub>
 
-本家の機能のうち、保存形式の読み書きなど、Python環境向けのものには対応しません。一覧は [UPSTREAM.md](UPSTREAM.md) にあります。
+本家の機能のうち、MLflow連携など、Python環境向けのものには対応しません。一覧は [UPSTREAM.md](UPSTREAM.md) にあります。
 
 ## 使い方の詳細
 
-- ツール: `find_csv`、`preview_file`、`register_dataset`、`run_eda`、`prior_from_experiments`、`fit_model`、`get_run`、`cancel_run`、`get_results`、`optimize_budget`、`create_report`、`create_eda_report`、`open_dashboard`、`list_items`
+- ツール: `find_csv`、`preview_file`、`register_dataset`、`run_eda`、`prior_from_experiments`、`fit_model`、`get_run`、`cancel_run`、`get_results`、`optimize_budget`、`create_report`、`create_eda_report`、`export_for_python`、`open_dashboard`、`list_items`
 - レポートは2種類。学習の結果(`create_report`)と、学習前のデータ確認(`create_eda_report`)。どちらも、ネットにつながらなくても開ける1つのHTMLと、同じページのPowerPointを作る
 - PowerPointは、文字、表、図形を編集できる。推定と実績のグラフは、Excelのデータが付いたPowerPointのグラフ。ほかのグラフは図形
 - 通貨と、チャネルなどの表示名を指定できる。レポートと管理画面はライトとダークを切り替えられ、最初はPCの設定に合わせる。印刷とPowerPointは常にライト
 - `~/Meridian/reports/template.html` を写して直せば、見た目や構成を変えられる。そのときはPowerPointを作らない
+- `export_for_python` は、入力データ、モデルの設定、事前分布とサンプルを、本家2.3.0の保存形式(`.binpb`)で `~/Meridian/reports` に書き出す。読み込み方は[下](#本家のpythonで開く)にある
 - 学習は別プロセスで動き、Claudeを閉じても続く。同時に走るのは1つだけ
 - 保存先は `~/Meridian`(`MERIDIAN_HOME` で変更可)。一覧は `meridian.db`(SQLite)、登録したCSVの写しと学習済みモデルはファイル
 - 読めるCSVは、開いているプロジェクト、`MERIDIAN_DATA_DIR`、`~/Meridian/inbox`、ダウンロードフォルダの `meridian-*` だけ
 - 管理画面は、Claudeに「管理画面を開いて」と頼むとブラウザで開く。プロジェクト、学習の進み具合と中止、レポートを見られ、CSVを置ける。このPCの中だけで動き(`127.0.0.1:47800`、ふさがっていれば別の番号)、Claudeを閉じても続き、30分使わなければ終わる
 - 管理画面のモデルの「シナリオを試す」で、チャネルごとの広告費をスライダーで動かし、増分成果とROIの見込みを90%区間つきで見られる。条件はURLに残る
 - 管理画面にログインはない。同じPCのほかのプログラムや利用者からは開ける
+
+### 本家のPythonで開く
+
+Claudeに「このモデルをPythonの本家Meridianで読めるように書き出して」と頼むと、ファイルができます。学習していないデータも書き出せます。
+
+```sh
+pip install "google-meridian[schema]==2.3.0"
+```
+
+```python
+from meridian.analysis import analyzer
+from meridian.schema.serde import meridian_serde
+
+mmm = meridian_serde.load_meridian("書き出したファイル.binpb")
+mmm.input_data  # 入力データ
+analyzer.Analyzer(meridian=mmm).summary_metrics()  # チャネルごとのROIなど
+```
+
+- 設定の違う27通りのモデルを本家で読み込み、対数密度、ROI、貢献度、ベースラインが一致することを確かめた(`crates/meridian/reference/export.py`)
+- フルファネルのモデルは、KPIと中間指標の2つのファイルになる。本家の形式には2つのつながりを書く場所がないので、経路を合わせた効果は `get_results` で見る
+- 本家の形式ではリーチが整数なので、小数は四捨五入する
+- 本家は、有料メディアの事前分布の種類(ROIや貢献度など)を、リーチと頻度のあるチャネルとないチャネルのそれぞれに1つしか持てない。これより細かく分けたモデルは書き出せない
+- 逆向き、つまり本家で保存したモデルの読み込みはできない
+
+### 本家なしで、本家のコードを動かす
+
+本家を使うPythonのコードに1行足すと、本家、JAX、TensorFlowをインストールしていなくても動きます。本家2.3.0のPythonコードはパッケージに入っていて、学習と、分析や最適化の重い部分をRustに、ほかのJAXの計算をNumPyに置き換えています。[Releases](https://github.com/hirakawat-hmp/meridian-rs/releases/latest) から、OSに合う `.whl` をダウンロードして入れます。Python 3.11以降で動き、Rustは要りません。
+
+```sh
+pip install meridian_rs-*.whl
+```
+
+Releasesにないもの(Arm版のLinuxなど)や、手元で変えたものは、Rustを入れて `pip install ./crates/meridian-py` でビルドします。`meridian-rs` という名前ではPyPIに公開していないので、`pip install meridian-rs` では入れないでください。
+
+```python
+import meridian_rs as meridian  # この行だけ足す。import meridian があれば置き換える
+from meridian.model import model, spec
+
+mmm = model.Meridian(input_data=data, model_spec=spec.ModelSpec())
+mmm.sample_posterior(n_chains=4, n_adapt=1000, n_burnin=500, n_keep=1000)
+```
+
+- 学習、分析、最適化、レポート、学習前の確認、モデルの保存と読み込みが動く。MLflow連携とGeoXはまだ動かない
+- 保存したモデル(`meridian.schema`、`.binpb`)は、本家2.3.0とどちらの向きにも読み合える
+- 設定の違う28通りのモデルで、対数密度と、保存される変数の名前、形、値が本家と一致し、6通りのモデルで、ROI、反応曲線、最適化などの結果がJAX版と一致することを確かめている(`crates/meridian-py/tests`)
+- 分析、最適化、レポートは、CPUで動かすJAX版とほぼ同じ速さ。本家の入門ノートブックを4チェーン、250サンプルに減らして4コアで1回ずつ測ると、結果のレポートは78秒(JAX版は69秒)、予算の最適化は43秒(同54秒)だった
+- `meridian_rs` は、ほかの `meridian` のimportより先に書く。本家が入っていても、パッケージの中のコードを使う
+- `tensorflow_probability.substrates.jax` で作った事前分布はそのまま使える。`jax` や `jax.numpy` を直接使う行は、NumPyに書き換える
+- 乱数は本家と違うので、同じ `seed` でも本家と同じサンプルにはならない
+- `n_burnin` の間も、サンプラーの調整を続ける
+- `max_tree_depth` などの本家のサンプラーだけの設定は、警告を出して無視する。途中からの再開(`current_state`)も同じ
+- 事前分布は、本家の既定で使うものと、正規、半正規、対数正規、一様、切断正規、ベータ、ガンマ、定数に対応する。ほかはエラーになる
 
 ### Dockerで動かす
 
@@ -123,6 +178,7 @@ claude mcp add meridian -e MERIDIAN_DATA_DIR=<CSVのあるフォルダ> -- "$PWD
 
 - `crates/meridian-mcp`: stdioとHTTPのMCPサーバー、レポート、管理画面
 - `crates/meridian`: 学習エンジン。ファイルやOSに依存しないライブラリ
+- `crates/meridian-py`: 本家のPython版を置き換えるパッケージ `meridian_rs`。本家のコードは、ビルドのときにPyPIから取ってきて入れる
 - `plugin`: 本家のスキル4つをこのMCPのツールに合わせて直したものと、配布用のファイルを作るスクリプト
 
 <details>
@@ -138,7 +194,8 @@ claude --plugin-dir target/dist/meridian-mcp-plugin.zip
 - `target/dist/meridian-mcp.mcpb`: Claude Desktopのチャット用。MCPサーバーだけが入る。プラグインのアップロード画面では選べないので、設定の「拡張機能」→「詳細設定」→「拡張機能をインストール…」から入れる。Macで、管理画面を開くところまで確認済み(学習とレポートは未確認)
 - `target/dist/meridian-<スキル名>.zip`: Claude Desktopにアップロードするスキル。4つある。中身はプラグインのスキルと同じ
 - 手元で作ると、そのPCのOSとCPU用になる。`package.sh` に渡すフォルダに `meridian-mcp` と `meridian-mcp.exe` の両方を置くと、1つでMacとWindowsの両方に対応する
-- `v` で始まるタグをプッシュすると、GitHub ActionsがMac(Apple SiliconとIntel)とWindowsのビルドをまとめてReleasesに載せる(`release.yml`)。Actionsの画面から手動で動かすと、Releasesには載せず、ビルドとまとめるところまでを確かめる
+- `v` で始まるタグをプッシュすると、GitHub ActionsがMac(Apple SiliconとIntel)とWindowsのビルドと、Mac、Windows、Linux用のPythonのパッケージをまとめてReleasesに載せる(`release.yml`)。その前に、`crates/meridian-mcp` と `crates/meridian-py` のバージョンをそろえて上げる
+- Actionsの画面から手動で動かすと、Releasesには載せず、テスト、ビルド、まとめるところまでを確かめる
 
 </details>
 
@@ -169,6 +226,7 @@ cargo run --release --example funnel           # 本家のフルファネルの�
 MERIDIAN_BACKEND=jax uv run --python 3.12 --with google-meridian==2.3.0 density.py
 # tests/data/eda.json(本家のEDAの結果)を作り直す
 MERIDIAN_BACKEND=jax uv run --python 3.12 --with google-meridian==2.3.0 eda.py
+# crates/meridian-py/tests/data/results.npz(Pythonのパッケージのテスト用)の作り直し方は、crates/meridian-py/tests/reference.pyの冒頭
 # tests/data/analysis.json(本家の分析と最適化の結果)を作り直す。手順はanalysis.pyの冒頭
 # 両方で学習し、ROIなどの事後分布を並べる
 uv run --python 3.12 --with google-meridian==2.3.0 posterior.py national
@@ -178,4 +236,4 @@ uv run --python 3.12 --with google-meridian==2.3.0 posterior.py national
 
 ## ライセンス
 
-[Apache License 2.0](LICENSE)。本家のスキルを直して含んでいます(Copyright The Meridian Authors、変更点は [UPSTREAM.md](UPSTREAM.md))。テスト用のCSVは本家のサンプルデータを写したものです([出典](crates/meridian/tests/data/README.md))。配布する実行ファイルには、使っているライブラリのライセンス一覧(`THIRD_PARTY_LICENSES.txt`)を同梱しています。
+[Apache License 2.0](LICENSE)。本家のスキルを直して含んでいて、Pythonのパッケージには本家のPythonコードをそのまま含んでいます(Copyright The Meridian Authors、変更点は [UPSTREAM.md](UPSTREAM.md))。テスト用のCSVは本家のサンプルデータを写したものです([出典](crates/meridian/tests/data/README.md))。配布する実行ファイルには、使っているライブラリのライセンス一覧(`THIRD_PARTY_LICENSES.txt`)を同梱しています。

@@ -3,7 +3,7 @@ name: リリース
 on:
   push:
     tags: ["v*"]
-  workflow_dispatch: # Builds and packages, but publishes nothing.
+  workflow_dispatch: # Tests, builds and packages on Mac and Windows, but publishes nothing.
 
 permissions:
   contents: read
@@ -25,12 +25,19 @@ jobs:
           path: meridian-mcp
           if-no-files-found: error
 
-  windows:
+  # Apart from the build, so that the two run at the same time: Windows is the slowest part of a release.
+  windows-test:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - run: cargo test --workspace --locked
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
       - run: cargo build --release --locked -p meridian-mcp
       - uses: actions/upload-artifact@v7
         with:
@@ -38,8 +45,39 @@ jobs:
           path: target/release/meridian-mcp.exe
           if-no-files-found: error
 
+  python:
+    strategy:
+      matrix:
+        include:
+          - os: macos-latest
+            args: --target universal2-apple-darwin
+          - os: windows-latest
+          - os: ubuntu-latest
+            args: --zig --compatibility manylinux_2_28 # Runs on Linux from 2018 on.
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - if: runner.os == 'macOS'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: pip install "maturin[zig]>=1.9,<2" pytest pytest-xdist
+      - run: pip wheel --no-deps --no-build-isolation -w dist ./crates/meridian-py
+        env:
+          MATURIN_PEP517_ARGS: ${{ matrix.args }}
+      - run: pip install dist/*.whl
+        shell: bash # Which finds the file on Windows too.
+      - run: pytest -n auto crates/meridian-py/tests
+      - uses: actions/upload-artifact@v7
+        with:
+          name: python-${{ matrix.os }}
+          path: dist
+          if-no-files-found: error
+
   release:
-    needs: [mac, windows]
+    needs: [mac, windows-test, windows, python]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -55,8 +93,8 @@ jobs:
       - run: unzip -l target/dist/meridian-mcp.mcpb
       - name: タグとCargo.tomlのバージョンが同じか確かめる
         if: github.ref_type == 'tag'
-        run: test "v$(unzip -p target/dist/meridian-mcp.mcpb manifest.json | jq -r .version)" = "$GITHUB_REF_NAME"
+        run: test "v$(unzip -p target/dist/meridian-mcp.mcpb manifest.json | jq -r .version)" = "$GITHUB_REF_NAME" && ls binaries/meridian_rs-"${GITHUB_REF_NAME#v}"-*.whl
       - if: github.ref_type == 'tag'
-        run: gh release create "$GITHUB_REF_NAME" --verify-tag target/dist/meridian-*
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag target/dist/meridian-* binaries/*.whl
         env:
           GH_TOKEN: ${{ github.token }}

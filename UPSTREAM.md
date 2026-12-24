@@ -22,6 +22,10 @@
 
 本家の `skills/` が変わったら、上のコミットからの差分だけを見て取り込み、コミットを書き換えてください。
 
+## 本家の保存形式
+
+`export_for_python` は、本家2.3.0と `mmm-proto-schema` 1.8.0の形式で書き出します。本家の版を上げるときは、`crates/meridian/reference/export.py` で読み込めるか確かめてください。
+
 ## 対応しない機能
 
-本家の保存形式の読み書き、MLflow連携、Looker Studio向けの出力には対応しません(Python環境向けのため)。
+本家で保存したモデルの読み込み、MLflow連携、Looker Studio向けの出力には対応しません(Python環境向けのため)。
