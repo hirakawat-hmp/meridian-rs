@@ -1,10 +1,12 @@
-"""Prints the licenses of the libraries inside the meridian-mcp binaries. Run from the repository."""
+"""Prints the licenses of the libraries inside the binaries of a crate: meridian-mcp or meridian-py. Run from the repository."""
 
 import json
 import pathlib
 import subprocess
+import sys
 
-TARGETS = ("aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-pc-windows-msvc")
+CRATE = sys.argv[1]
+TARGETS = ("aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu")
 NAMES = ("LICENSE", "LICENCE", "COPYING", "COPYRIGHT", "NOTICE", "UNLICENSE")
 MIT = """Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 
@@ -20,7 +22,7 @@ def cargo(*args):
 # Normal dependencies, procedural macros included.
 linked = set()
 for target in TARGETS:
-  tree = cargo("tree", "-p", "meridian-mcp", "-e", "normal", "--target", target, "--prefix", "none", "-f", "{p}")
+  tree = cargo("tree", "-p", CRATE, "-e", "normal", "--target", target, "--prefix", "none", "-f", "{p}")
   linked |= {tuple(line.split()[:2]) for line in tree.splitlines()}
 
 texts = {}  # license text -> the crates that come with it
@@ -40,8 +42,8 @@ for p in json.loads(cargo("metadata", "--format-version", "1"))["packages"]:
   for text in found:
     texts.setdefault(text, []).append(crate)
 
-print("meridian-mcp contains the libraries below, the Rust standard library (MIT OR Apache-2.0,")
-print("https://github.com/rust-lang/rust) and SQLite (public domain, https://sqlite.org).\n")
+print(f"{CRATE} contains the libraries below, the Rust standard library (MIT OR Apache-2.0,")
+print("https://github.com/rust-lang/rust)" + (" and SQLite (public domain, https://sqlite.org)" if "rusqlite" in str(linked) else "") + ".\n")
 print("\n".join(sorted(rows)))
 for text, crates in texts.items():
   print(f"\n{'=' * 80}\n{', '.join(crates)}\n{'=' * 80}\n\n{text}")

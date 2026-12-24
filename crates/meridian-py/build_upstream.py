@@ -2,8 +2,11 @@
 
 import hashlib
 import io
+import os
 import pathlib
 import shutil
+import subprocess
+import sys
 import urllib.request
 import zipfile
 
@@ -35,8 +38,17 @@ def _download():
     (UPSTREAM / name).touch()  # It is complete.
 
 
+def _licenses():
+  """Lists the Rust libraries in the wheel, as their licenses ask."""
+  root = pathlib.Path(__file__).parents[2]
+  command = [sys.executable, "plugin/licenses.py", "meridian-py"]
+  text = subprocess.run(command, cwd=root, env={**os.environ, "PYTHONIOENCODING": "utf-8"}, check=True, stdout=subprocess.PIPE).stdout
+  (UPSTREAM.parent / "THIRD_PARTY_LICENSES.txt").write_bytes(text)
+
+
 def build_wheel(*args, **kwargs):
   _download()
+  _licenses()
   return maturin.build_wheel(*args, **kwargs)
 
 

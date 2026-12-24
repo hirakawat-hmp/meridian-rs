@@ -236,4 +236,4 @@ uv run --python 3.12 --with google-meridian==2.3.0 posterior.py national
 
 ## ライセンス
 
-[Apache License 2.0](LICENSE)。本家のスキルを直して含んでいて、Pythonのパッケージには本家のPythonコードをそのまま含んでいます(Copyright The Meridian Authors、変更点は [UPSTREAM.md](UPSTREAM.md))。テスト用のCSVは本家のサンプルデータを写したものです([出典](crates/meridian/tests/data/README.md))。配布する実行ファイルには、使っているライブラリのライセンス一覧(`THIRD_PARTY_LICENSES.txt`)を同梱しています。
+[Apache License 2.0](LICENSE)。本家のスキルを直して含んでいて、Pythonのパッケージには本家のPythonコードをそのまま含んでいます(Copyright The Meridian Authors、変更点は [UPSTREAM.md](UPSTREAM.md))。テスト用のCSVは本家のサンプルデータを写したものです([出典](crates/meridian/tests/data/README.md))。配布する実行ファイルとPythonのパッケージには、使っているライブラリのライセンス一覧(`THIRD_PARTY_LICENSES.txt`)を同梱しています。

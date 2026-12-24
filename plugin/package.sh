@@ -22,7 +22,7 @@ add meridian-mcp.exe win32
 jq --arg v "$version" --argjson p "$platforms" '.version = $v | .compatibility.platforms = $p' \
   plugin/manifest.json > "$dist/mcpb/manifest.json"
 cp LICENSE "$dist/mcpb/"
-python3 plugin/licenses.py > "$dist/mcpb/THIRD_PARTY_LICENSES.txt"
+python3 plugin/licenses.py meridian-mcp > "$dist/mcpb/THIRD_PARTY_LICENSES.txt"
 (cd "$dist/mcpb" && zip -qrX ../meridian-mcp.mcpb .)
 
 cp -R plugin/.claude-plugin plugin/skills LICENSE UPSTREAM.md "$dist/plugin/"

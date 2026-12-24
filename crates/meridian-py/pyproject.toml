@@ -35,4 +35,4 @@ dependencies = [
 [tool.maturin]
 python-source = "python"
 module-name = "meridian_rs._rust"
-include = ["python/meridian_rs/upstream/**/*"]
+include = ["python/meridian_rs/upstream/**/*", "python/meridian_rs/THIRD_PARTY_LICENSES.txt"]
