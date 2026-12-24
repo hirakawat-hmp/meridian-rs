@@ -1,6 +1,6 @@
 [package]
 name = "meridian-py"
-version = "0.3.0" # As of meridian-mcp: they are released together.
+version = "0.4.0" # As of meridian-mcp: they are released together.
 edition = "2024"
 license = "Apache-2.0"
 publish = false
