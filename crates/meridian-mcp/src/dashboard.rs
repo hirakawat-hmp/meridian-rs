@@ -1,10 +1,10 @@
 //! Pages in the browser: projects, runs and reports. A process of its own serves them, on
-//! this computer alone, so that they stay when Claude closes.
+//! this computer alone, so that they stay when Claude closes. Or `serve` does, along with MCP.
 
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, TcpStream};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use std::{fs, thread};
 
@@ -15,9 +15,11 @@ use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Router, serve};
+use base64::prelude::{BASE64_STANDARD, Engine};
 use meridian::analysis::{ChangingEffect, Scope, SpendGrid};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::dataset::Dataset;
 use crate::error::{Error, Result};
@@ -46,8 +48,15 @@ struct Instance {
     id: String,
 }
 
+/// Where `serve` is reached. Not set in the other processes.
+pub static SITE: OnceLock<String> = OnceLock::new();
+
 struct App {
-    instance: Instance,
+    id: String,
+    /// Each as `http://host:port`, by which the server may be reached.
+    sites: Vec<String>,
+    /// Its hash.
+    token: Option<[u8; 32]>,
     last_request: Mutex<Instant>,
     /// What the scenario planner used last, newest at the end.
     grids: Mutex<Vec<Planned>>,
@@ -80,6 +89,9 @@ pub fn open(store: &Store, project_id: Option<&str>, model_id: Option<&str>) -> 
         }
         (None, None) => "/".into(),
     };
+    if let Some(site) = SITE.get() {
+        return Ok(json!({ "url": format!("{site}{path}"), "opened": false }));
+    }
     let ours = |i: &Instance| i.version == env!("CARGO_PKG_VERSION");
     let mut running = find(store);
     if !running.as_ref().is_some_and(ours) {
@@ -174,7 +186,7 @@ pub async fn run() -> Result<()> {
         id: new_id(),
     };
     fs::write(store.home.join("ui.json"), serde_json::to_vec(&instance)?)?;
-    let app = Arc::new(App { instance, last_request: Mutex::new(Instant::now()), grids: Mutex::default() });
+    let app = App::new(instance.id, loopback(instance.port), None);
     tokio::spawn({
         let app = app.clone();
         async move {
@@ -185,12 +197,65 @@ pub async fn run() -> Result<()> {
             std::process::exit(0);
         }
     });
-    let routes = Router::new()
+    let routes = pages().route("/api/stop", post(stop));
+    Ok(serve(listener, guarded(routes, app)).await?)
+}
+
+/// The dashboard and the MCP server on one port, for as long as the process lives.
+#[tokio::main]
+pub async fn serve_all(address: &str) -> Result<()> {
+    let address: SocketAddr =
+        address.parse().map_err(|_| Error::invalid(format!("{address} is not of the form <ip>:<port>")))?;
+    let setting = |name| std::env::var(name).ok().filter(|v| !v.is_empty());
+    let token = setting("MERIDIAN_TOKEN");
+    if token.is_none() && !address.ip().is_loopback() {
+        return Err(Error::invalid(format!("others can reach {address}, so set MERIDIAN_TOKEN")));
+    }
+    Store::open()?;
+    let listener = tokio::net::TcpListener::bind(address).await?;
+    let mut sites = loopback(listener.local_addr()?.port());
+    if let Some(url) = setting("MERIDIAN_URL") {
+        let site = as_origin(&url).ok_or_else(|| {
+            Error::invalid(format!("MERIDIAN_URL is {url}, not like https://example.com:8080"))
+        })?;
+        sites.insert(0, site);
+    }
+    println!("{} {}", SITE.get_or_init(|| sites[0].clone()), listener.local_addr()?);
+    let app = App::new(new_id(), sites, token.map(|t| Sha256::digest(t).into()));
+    let routes = pages().route_service("/mcp", tools::over_http());
+    Ok(serve(listener, guarded(routes, app)).await?)
+}
+
+impl App {
+    fn new(id: String, sites: Vec<String>, token: Option<[u8; 32]>) -> Arc<Self> {
+        Arc::new(App { id, sites, token, last_request: Mutex::new(Instant::now()), grids: Mutex::default() })
+    }
+}
+
+/// A URL without a path, as browsers write it in `Origin`.
+fn as_origin(url: &str) -> Option<String> {
+    let url = url.trim_end_matches('/').to_ascii_lowercase();
+    let (scheme, host) = url.split_once("://")?;
+    let port = match scheme {
+        "https" => ":443",
+        "http" => ":80",
+        _ => return None,
+    };
+    let host = host.strip_suffix(port).unwrap_or(host);
+    (!host.is_empty() && !host.contains('/')).then(|| format!("{scheme}://{host}"))
+}
+
+fn loopback(port: u16) -> Vec<String> {
+    ["127.0.0.1", "localhost"].map(|host| format!("http://{host}:{port}")).into()
+}
+
+fn pages() -> Router<Arc<App>> {
+    Router::new()
         .route("/", get(page))
         .route("/projects/{id}", get(page))
         .route("/projects/{id}/models/{model_id}/scenario", get(page))
         .route("/projects/{id}/reports/{file}", get(report))
-        .route("/api/instance", get(|State(app): State<Arc<App>>| async move { app.instance.id.clone() }))
+        .route("/api/instance", get(|State(app): State<Arc<App>>| async move { app.id.clone() }))
         .route("/api/projects", get(projects))
         .route("/api/projects/{id}", get(project))
         .route("/api/runs/{id}/cancel", post(cancel))
@@ -198,15 +263,20 @@ pub async fn run() -> Result<()> {
         .route("/api/models/{id}", get(model))
         .route("/api/models/{id}/scenario", post(scenario))
         .route("/api/models/{id}/optimize", post(recommend))
-        .route("/api/stop", post(stop))
-        .layer(from_fn_with_state(app.clone(), guard))
-        .with_state(app);
-    Ok(serve(listener, routes).await?)
+}
+
+fn guarded(routes: Router<Arc<App>>, app: Arc<App>) -> Router {
+    routes.layer(from_fn_with_state(app.clone(), guard)).with_state(app)
 }
 
 async fn guard(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
-    if !is_ours(&request, app.instance.port) {
+    if !is_ours(&request, &app.sites) {
         return StatusCode::FORBIDDEN.into_response();
+    }
+    if app.token.is_some_and(|token| !has_token(&request, token)) {
+        // Browsers then ask for it.
+        return (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, "Basic realm=\"meridian\"")])
+            .into_response();
     }
     if let Ok(mut last) = app.last_request.lock() {
         *last = Instant::now();
@@ -220,12 +290,30 @@ async fn guard(State(app): State<Arc<App>>, request: Request, next: Next) -> Res
 
 /// Turns away pages of other sites: those that reach this server by a name of their own, and
 /// those that send it something.
-fn is_ours(request: &Request, port: u16) -> bool {
+fn is_ours(request: &Request, sites: &[String]) -> bool {
     let value = |name| request.headers().get(name).and_then(|v| v.to_str().ok()).unwrap_or_default();
     let host = value(header::HOST);
     let is_read = matches!(*request.method(), Method::GET | Method::HEAD);
-    (host == format!("127.0.0.1:{port}") || host == format!("localhost:{port}"))
-        && (is_read || value(header::ORIGIN) == format!("http://{host}"))
+    let origin = value(header::ORIGIN);
+    // Browsers always tell the origin of what they send, but MCP clients need not.
+    let is_client = origin.is_empty() && request.uri().path() == "/mcp";
+    let mut sites = sites.iter().filter(|s| s.split_once("://").is_some_and(|(_, h)| h == host));
+    sites.any(|site| is_read || is_client || origin == site)
+}
+
+/// As a bearer token, or as the password of any user, which is how browsers send it.
+fn has_token(request: &Request, token: [u8; 32]) -> bool {
+    let value = request.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
+    let given = match value.and_then(|v| v.split_once(' ')) {
+        Some(("Bearer", given)) => given.as_bytes().to_vec(),
+        Some(("Basic", given)) => {
+            let given = BASE64_STANDARD.decode(given).unwrap_or_default();
+            given.splitn(2, |b| *b == b':').nth(1).unwrap_or_default().to_vec()
+        }
+        _ => return false,
+    };
+    // The time to compare hashes tells nothing of the token.
+    <[u8; 32]>::from(Sha256::digest(given)) == token
 }
 
 fn answer(work: impl FnOnce(&Store) -> Result<Value>) -> Response {
@@ -425,4 +513,23 @@ async fn stop() -> StatusCode {
         std::process::exit(0);
     });
     StatusCode::NO_CONTENT
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_url_is_written_as_browsers_do() {
+        for (url, origin) in [
+            ("https://Meridian.Example.com/", Some("https://meridian.example.com")),
+            ("https://example.com:443", Some("https://example.com")),
+            ("http://example.com:80", Some("http://example.com")),
+            ("https://example.com:80", Some("https://example.com:80")),
+            ("example.com", None),
+            ("https://example.com/a", None),
+        ] {
+            assert_eq!(as_origin(url).as_deref(), origin, "{url}");
+        }
+    }
 }
