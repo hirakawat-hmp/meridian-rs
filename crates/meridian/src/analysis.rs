@@ -1020,9 +1020,8 @@ fn expected_outcome(
 /// Weights of the input of an adstock, given those of its output.
 fn pull_through_adstock(weights: &[f64], n_times: usize, n_media_times: usize, decay: &[f64]) -> Vec<f64> {
     let mut out = vec![0.0; weights.len() / n_times * n_media_times];
-    let (no_media, mut unused) = (vec![0.0; n_media_times], vec![0.0; decay.len()]);
     for (out, weights) in out.chunks_mut(n_media_times).zip(weights.chunks(n_times)) {
-        adstock_back(&no_media, decay, weights, &mut unused, Some(out));
+        adstock_back(decay, weights, out);
     }
     out
 }

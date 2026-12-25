@@ -102,9 +102,9 @@ impl Coordinates {
 }
 
 impl Model {
-    /// Turns the coordinates in `theta` into the parameters. Also returns the pass through each
+    /// Turns the coordinates in `theta` into the parameters. Also returns the effects of each
     /// channel and the expected KPI.
-    pub(super) fn to_parameters(&self, theta: &mut [f64]) -> (Vec<ChannelPass>, Vec<f64>) {
+    pub(super) fn to_parameters(&self, theta: &mut [f64], pass: &mut Pass) -> (Vec<Effects>, Vec<f64>) {
         let (n_geos, n_times, shares) = (self.n_geos, self.n_times, &self.coordinates.knot_shares);
         // Given xi and the pilot, the posterior of gamma and its deviations is standard normal.
         for (c, pilot) in self.coordinates.pilots.iter().enumerate() {
@@ -125,8 +125,7 @@ impl Model {
         let mut knots = theta[self.block(KNOTS)].to_vec();
         theta[self.block(TAU)].fill(0.0);
         theta[self.block(KNOTS)].fill(0.0);
-        let channels = self.channels(theta);
-        let mut expected = self.expected(theta, &channels);
+        let (effects, mut expected) = self.expected(theta, pass);
         if self.coordinates.geo_levels {
             correlate(&mut tau);
             let levels: Vec<f64> = expected.chunks(n_times).map(mean).collect();
@@ -149,7 +148,7 @@ impl Model {
         self.place_knots(theta, |_, q, low| low + q.exp());
         let intercepts = self.intercepts(&theta[self.block(KNOTS)]);
         expected.chunks_mut(n_times).for_each(|e| add_scaled(e, 1.0, &intercepts));
-        (channels, expected)
+        (effects, expected)
     }
 
     /// Takes the gradients in tau and the knots to their coordinates, and adds to the derivative

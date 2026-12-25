@@ -3,7 +3,7 @@
 
 use meridian::data::InputData;
 use meridian::holdout::Holdout;
-use meridian::model::{CalibrationPeriod, MediaEffects, Model, ModelSpec, PriorType};
+use meridian::model::{CalibrationPeriod, MediaEffects, Model, ModelSpec, Pass, PriorType};
 use meridian::prior::Prior;
 use meridian::transform::Knots;
 
@@ -56,7 +56,7 @@ fn check(name: &str, data: &InputData, change: impl Fn(&mut ModelSpec)) {
 
         let mut unused = vec![0.0; theta.len()];
         let expected = model.log_posterior(&theta, &mut unused) + ln_det(jacobian);
-        let difference = model.log_density(&q, &mut unused[..n]) - expected;
+        let difference = model.log_density(&q, &mut unused[..n], &mut Pass::default()) - expected;
         let offset = *offset.get_or_insert(difference);
         assert!((difference - offset).abs() < 1e-5, "{name}: off by {:e}", difference - offset);
     }

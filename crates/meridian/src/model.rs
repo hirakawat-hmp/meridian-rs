@@ -11,8 +11,11 @@ use serde::{Deserialize, Serialize};
 
 mod coordinates;
 mod export;
+mod media_pass;
 use coordinates::Coordinates;
 pub use export::Variable;
+use media_pass::MediaPass;
+pub use media_pass::Pass;
 
 use crate::Result;
 use crate::data::{InputData, Media, Series, mean};
@@ -20,9 +23,7 @@ use crate::holdout::{Holdout, by_period};
 use crate::plan::Plan;
 use crate::prior::{Prior, ln_normal_tail};
 use crate::sample::ChainDraws;
-use crate::transform::{
-    Decay, KnotWeight, Knots, adstock, adstock_back, decay_weights, dot, hill_all, hill_back, sum,
-};
+use crate::transform::{Decay, KnotWeight, Knots, adstock, decay_weights, dot, hill_all, sum};
 
 /// How a channel's coefficient varies between geos.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -323,6 +324,8 @@ pub struct Model {
     /// Block `i` is at `offsets[i]..offsets[i + 1]`.
     offsets: [usize; PARAMETERS.len() + 1],
     coordinates: Coordinates,
+    /// The channels, then those of `prior_media` for the channels that have it.
+    media_pass: MediaPass,
 }
 
 /// Keeps the baseline positive in total. In the total, the knots only count by how far they are in
@@ -676,8 +679,10 @@ impl Model {
             free,
             offsets,
             coordinates: Coordinates::default(),
+            media_pass: MediaPass::default(),
         };
         model.coordinates = Coordinates::new(&model);
+        model.media_pass = model.new_media_pass();
         Ok(model)
     }
 
@@ -744,7 +749,7 @@ impl Model {
     /// Maps the sampler's unbounded vector to a full parameter vector.
     pub fn constrain(&self, q: &[f64]) -> Vec<f64> {
         let mut theta = self.coordinates(q);
-        self.to_parameters(&mut theta);
+        self.to_parameters(&mut theta, &mut Pass::default());
         theta
     }
 
@@ -811,12 +816,12 @@ impl Model {
     }
 
     /// Log posterior density of the unbounded vector `q`, up to a constant.
-    /// Overwrites `grad` with the gradient.
-    pub fn log_density(&self, q: &[f64], grad: &mut [f64]) -> f64 {
+    /// Overwrites `grad` with the gradient. `pass` only saves allocations if it is used again.
+    pub fn log_density(&self, q: &[f64], grad: &mut [f64], pass: &mut Pass) -> f64 {
         let mut theta = self.coordinates(q);
-        let (channels, expected) = self.to_parameters(&mut theta);
+        let (effects, expected) = self.to_parameters(&mut theta, pass);
         let mut d_theta = vec![0.0; theta.len()];
-        let mut lp = self.posterior(&theta, &channels, expected, &mut d_theta, Some(q));
+        let mut lp = self.posterior(&theta, &effects, expected, &mut d_theta, Some(q), pass);
         lp += self.controls_back(&theta, &mut d_theta);
         for ((&i, &q), g) in self.free.iter().zip(q).zip(grad) {
             let (_, dx, ln_dx, d_ln_dx) = self.priors[i].constrain(q);
@@ -830,24 +835,58 @@ impl Model {
     /// Overwrites `grad` with the gradient, which is only meaningful for
     /// parameters that are not fixed.
     pub fn log_posterior(&self, theta: &[f64], grad: &mut [f64]) -> f64 {
-        let channels = self.channels(theta);
-        let expected = self.expected(theta, &channels);
-        self.posterior(theta, &channels, expected, grad, None)
+        let mut pass = Pass::default();
+        let (effects, expected) = self.expected(theta, &mut pass);
+        self.posterior(theta, &effects, expected, grad, None, &mut pass)
     }
 
-    fn channels(&self, theta: &[f64]) -> Vec<ChannelPass> {
-        (0..self.media.len()).map(|m| self.channel_forward(m, theta)).collect()
+    fn new_media_pass(&self) -> MediaPass {
+        let (n_geos, n_lags) = (self.n_geos, (self.max_lag + 1).min(self.n_media_times));
+        let mut pass = MediaPass::new(n_geos, self.n_times, self.n_media_times, n_lags, &self.outcome_scale);
+        let mut push = |m: usize, media: &Vec<f64>| {
+            let (x, reach) = match self.frequency(m) {
+                Some(frequency) => (frequency.to_vec(), media.clone()),
+                None => (media.clone(), vec![]),
+            };
+            pass.push(media_pass::Channel {
+                decay: self.decay[m],
+                saturates: self.saturates[m],
+                slope_is_free: self.priors[self.offsets[SLOPE] + m] != Prior::Fixed(1.0),
+                hill_first: self.hill_first(m),
+                ends: self.intervals[m].iter().map(|i| i.end).collect(),
+                x,
+                reach,
+            });
+        };
+        self.media.iter().enumerate().for_each(|(m, media)| push(m, media));
+        self.compared().for_each(|m| push(m, self.prior_media[m].as_ref().unwrap()));
+        pass
     }
 
-    /// The scaled KPI, `[geo][time]`.
-    fn expected(&self, theta: &[f64], channels: &[ChannelPass]) -> Vec<f64> {
-        let mut expected = self.expected_without_media(theta, false);
-        for (m, c) in channels.iter().enumerate() {
-            for ((_, times), beta) in self.cells(m).zip(&c.beta) {
-                add_scaled(&mut expected[times.clone()], *beta, &c.transformed.output[times]);
-            }
+    /// The channels with `prior_media`.
+    fn compared(&self) -> impl Iterator<Item = usize> {
+        (0..self.media.len()).filter(|m| self.prior_media[*m].is_some())
+    }
+
+    /// The scaled KPI, `[geo][time]`, and by channel what it comes from.
+    fn expected(&self, theta: &[f64], pass: &mut Pass) -> (Vec<Effects>, Vec<f64>) {
+        let n_channels = self.media.len();
+        let at = |block: usize, m: usize| theta[self.offsets[block] + m];
+        let hill = (0..n_channels).chain(self.compared()).map(|m| [at(ALPHA, m), at(EC, m), at(SLOPE, m)]);
+        self.media_pass.forward(&hill.collect::<Vec<_>>(), pass);
+        let unit = |i: usize| -> Vec<f64> { pass.unit[i].iter().map(|sums| sums[0]).collect() };
+        let mut units: Vec<Vec<f64>> = (0..n_channels).map(unit).collect();
+        for (i, m) in self.compared().enumerate() {
+            add_scaled(&mut units[m], -1.0, &unit(n_channels + i));
         }
-        expected
+        let effects = units.into_iter().enumerate();
+        let effects: Vec<Effects> = effects
+            .map(|(m, unit_outcome)| Effects { beta: self.beta(m, theta, &unit_outcome), unit_outcome })
+            .collect();
+        let mut expected = self.expected_without_media(theta, false);
+        let beta: Vec<&[f64]> = effects.iter().map(|e| &e.beta[..]).collect();
+        self.media_pass.add_values(&beta, pass, &mut expected);
+        (effects, expected)
     }
 
     /// The log posterior given the forward pass. With `q`, the gradient is in the coordinates of
@@ -855,10 +894,11 @@ impl Model {
     fn posterior(
         &self,
         theta: &[f64],
-        channels: &[ChannelPass],
+        effects: &[Effects],
         expected: Vec<f64>,
         grad: &mut [f64],
         q: Option<&[f64]>,
+        pass: &mut Pass,
     ) -> f64 {
         let (n_geos, n_times) = (self.n_geos, self.n_times);
         let mut lp = 0.0;
@@ -903,8 +943,9 @@ impl Model {
             self.levels_back(&mut d, grad);
         }
         self.series_backward(theta, &d, false, grad);
-        for (m, c) in channels.iter().enumerate() {
-            self.channel_backward(m, theta, c, &d, grad);
+        self.media_pass.pull(&d, pass);
+        for (m, effects) in effects.iter().enumerate() {
+            self.channel_backward(m, theta, effects, pass, grad);
         }
         lp
     }
@@ -1054,7 +1095,7 @@ impl Model {
     ) -> Transformed {
         let (n_geos, n_times) = (self.n_geos, self.n_times);
         let (ec, slope) = (theta[self.offsets[EC] + m], theta[self.offsets[SLOPE] + m]);
-        let (weights, d_weights) = self.decay_weights(m, theta, self.n_media_times);
+        let (weights, _) = self.decay_weights(m, theta, self.n_media_times);
         let adstocked = |media: &[f64]| -> Vec<f64> {
             let mut out = vec![0.0; n_geos * n_times];
             for (media, out) in media.chunks(self.n_media_times).zip(out.chunks_mut(n_times)) {
@@ -1077,7 +1118,7 @@ impl Model {
             let out = saturated(&x);
             (x, out)
         };
-        Transformed { weights, d_weights, intermediate, output }
+        Transformed { intermediate, output }
     }
 
     /// Adstock weights of channel `m` for a series of `n_dates`, and their derivatives in alpha.
@@ -1126,13 +1167,26 @@ impl Model {
     }
 
     pub(crate) fn channel_forward(&self, m: usize, theta: &[f64]) -> ChannelPass {
-        let n_geos = self.n_geos;
-        let at = |block: usize| theta[self.offsets[block] + m];
         let transform = |media: &Vec<f64>| self.transform(m, theta, media, self.frequency(m));
         let transformed = transform(&self.media[m]);
         if let Some(fitted) = &self.fitted {
             return ChannelPass { transformed, ..fitted.channel_forward(m, theta) };
         }
+        let by_cell = |t: &Transformed| -> Vec<f64> {
+            self.cells(m).map(|(_, i)| dot(&t.output[i.clone()], &self.outcome_scale[i])).collect()
+        };
+        let mut unit_outcome = by_cell(&transformed);
+        if let Some(media) = &self.prior_media[m] {
+            add_scaled(&mut unit_outcome, -1.0, &by_cell(&transform(media)));
+        }
+        ChannelPass { transformed, beta: self.beta(m, theta, &unit_outcome) }
+    }
+
+    /// The coefficients of channel `m` by cell. `unit_outcome` is what its media, less that which its
+    /// prior compares it with, add to the outcome per unit of coefficient.
+    fn beta(&self, m: usize, theta: &[f64], unit_outcome: &[f64]) -> Vec<f64> {
+        let n_geos = self.n_geos;
+        let at = |block: usize| theta[self.offsets[block] + m];
         let eta = at(ETA);
         let dev = &theta[self.offsets[BETA_DEV] + m * n_geos..][..n_geos];
         let varphi = self.changes(m).map_or(vec![0.0], |(first, zeta)| {
@@ -1142,41 +1196,29 @@ impl Model {
         let effects = dev.iter().flat_map(|z| varphi.iter().map(move |change| eta * z + change));
         if self.prior_types[m] == PriorType::Coefficient {
             let effects = effects.map(|e| at(EFFECT) + e);
-            let beta =
-                if self.normal_effects[m] { effects.collect() } else { effects.map(f64::exp).collect() };
-            return ChannelPass { transformed, compared: None, unit_outcome: vec![], beta };
+            return if self.normal_effects[m] { effects.collect() } else { effects.map(f64::exp).collect() };
         }
 
         // The ROI or contribution fixes the total incremental outcome, which sets the coefficients.
-        let compared = self.prior_media[m].as_ref().map(transform);
         let outcome = at(EFFECT) * self.effect_unit[m];
-        let by_cell = |t: &Transformed| -> Vec<f64> {
-            self.cells(m).map(|(_, i)| dot(&t.output[i.clone()], &self.outcome_scale[i])).collect()
-        };
-        let mut unit_outcome = by_cell(&transformed);
-        if let Some(t) = &compared {
-            add_scaled(&mut unit_outcome, -1.0, &by_cell(t));
-        }
-        let beta = if self.normal_effects[m] {
+        if self.normal_effects[m] {
             let effects: Vec<f64> = effects.collect();
-            let mean = (outcome - dot(&unit_outcome, &effects)) / unit_outcome.iter().sum::<f64>();
+            let mean = (outcome - dot(unit_outcome, &effects)) / unit_outcome.iter().sum::<f64>();
             effects.iter().map(|e| mean + e).collect()
         } else {
             let effects: Vec<f64> = effects.map(f64::exp).collect();
-            let scale = outcome / dot(&unit_outcome, &effects);
+            let scale = outcome / dot(unit_outcome, &effects);
             effects.iter().map(|e| scale * e).collect()
-        };
-        ChannelPass { transformed, compared, unit_outcome, beta }
+        }
     }
 
-    /// Adds the channel's part of the gradient, given the derivative `d` of the
-    /// log density in the expected KPI.
-    fn channel_backward(&self, m: usize, theta: &[f64], c: &ChannelPass, d: &[f64], grad: &mut [f64]) {
+    /// Adds the channel's part of the gradient, once `pass` has the derivative of the log density in
+    /// the expected KPI.
+    fn channel_backward(&self, m: usize, theta: &[f64], c: &Effects, pass: &Pass, grad: &mut [f64]) {
         let n_geos = self.n_geos;
         let (roi, eta) = (theta[self.offsets[EFFECT] + m], theta[self.offsets[ETA] + m]);
         let dev = &theta[self.offsets[BETA_DEV] + m * n_geos..][..n_geos];
-        let d_beta: Vec<f64> =
-            self.cells(m).map(|(_, i)| dot(&d[i.clone()], &c.transformed.output[i])).collect();
+        let d_beta: Vec<f64> = pass.pulled[m].iter().map(|sums| sums[0]).collect();
 
         // Through the coefficients, to ROI, the effects around the mean and the unit outcomes.
         let mut d_unit = vec![0.0; d_beta.len()];
@@ -1217,66 +1259,17 @@ impl Model {
             }
         }
 
-        // To the transformed media, then back through Hill and adstock.
-        let mut d_media = Vec::with_capacity(d.len());
-        for ((_, i), (beta, d_unit)) in self.cells(m).zip(c.beta.iter().zip(&d_unit)) {
-            let scale = &self.outcome_scale[i.clone()];
-            d_media.extend(d[i].iter().zip(scale).map(|(d, s)| d * beta + d_unit * s));
-        }
-        self.transform_backward(m, theta, &self.media[m], &c.transformed, d_media, grad);
-        if let (Some(media), Some(transformed)) = (&self.prior_media[m], &c.compared) {
-            let scale = self.cells(m).map(|(_, i)| &self.outcome_scale[i]).zip(&d_unit);
-            let d_media = scale.flat_map(|(scale, d_unit)| scale.iter().map(move |s| -d_unit * s)).collect();
-            self.transform_backward(m, theta, media, transformed, d_media, grad);
-        }
-    }
-
-    /// Adds to the gradient what the parameters of [`Model::transform`] do through its output,
-    /// given the derivative `d_media` in the output.
-    fn transform_backward(
-        &self,
-        m: usize,
-        theta: &[f64],
-        media: &[f64],
-        transformed: &Transformed,
-        mut d_media: Vec<f64>,
-        grad: &mut [f64],
-    ) {
-        let n_times = self.n_times;
-        let (ec, slope) = (theta[self.offsets[EC] + m], theta[self.offsets[SLOPE] + m]);
-        let slope_is_free = !matches!(self.priors[self.offsets[SLOPE] + m], Prior::Fixed(_));
-        let mut d_hill = |xs: &[f64], d_out: &mut [f64]| {
-            if !self.saturates[m] {
-                return;
+        // Through the values, to the parameters of adstock and Hill.
+        let mut add = |by_parameter: [f64; 3]| {
+            for (block, d) in [ALPHA, EC, SLOPE].into_iter().zip(by_parameter) {
+                grad[self.offsets[block] + m] += d;
             }
-            grad[self.offsets[SLOPE] + m] += hill_back(xs, ec, slope, slope_is_free, d_out);
-            // Hill depends on `x / ec` alone.
-            grad[self.offsets[EC] + m] -= dot(d_out, xs) / ec;
         };
-        let mut d_weights = vec![0.0; transformed.weights.len()];
-        if self.hill_first(m) {
-            let mut d_saturated = vec![0.0; transformed.intermediate.len()];
-            for ((x, d_media), d_saturated) in transformed
-                .intermediate
-                .chunks(self.n_media_times)
-                .zip(d_media.chunks(n_times))
-                .zip(d_saturated.chunks_mut(self.n_media_times))
-            {
-                adstock_back(x, &transformed.weights, d_media, &mut d_weights, Some(d_saturated));
-            }
-            if let Some(frequency) = self.frequency(m) {
-                d_saturated.iter_mut().zip(media).for_each(|(d, reach)| *d *= reach);
-                d_hill(frequency, &mut d_saturated);
-            } else {
-                d_hill(media, &mut d_saturated);
-            }
-        } else {
-            d_hill(&transformed.intermediate, &mut d_media);
-            for (media, d_media) in media.chunks(self.n_media_times).zip(d_media.chunks(n_times)) {
-                adstock_back(media, &transformed.weights, d_media, &mut d_weights, None);
-            }
+        add(self.media_pass.gradient(m, pass, &c.beta, &d_unit));
+        if let Some(i) = self.compared().position(|compared| compared == m) {
+            let less: Vec<f64> = d_unit.iter().map(|d| -d).collect();
+            add(self.media_pass.gradient(self.media.len() + i, pass, &vec![0.0; less.len()], &less));
         }
-        grad[self.offsets[ALPHA] + m] += dot(&d_weights, &transformed.d_weights);
     }
 }
 
@@ -1298,24 +1291,24 @@ impl Treatment {
 }
 
 pub(crate) struct Transformed {
-    weights: Vec<f64>,
-    d_weights: Vec<f64>,
     /// The input of the second transformation.
     pub intermediate: Vec<f64>,
     /// `[geo][time]`
     pub output: Vec<f64>,
 }
 
-/// What the backward pass of a channel needs from its forward pass.
 pub(crate) struct ChannelPass {
     pub transformed: Transformed,
-    /// Of `Model::prior_media`.
-    compared: Option<Transformed>,
-    /// Outcome per unit of coefficient that the prior is about, as `beta`: that of all media, or its
-    /// difference from `compared`. Empty for a prior on the coefficient.
-    unit_outcome: Vec<f64>,
     /// `[geo][interval]`, of [`Model::cells`].
     pub beta: Vec<f64>,
+}
+
+/// What a channel does in each of its [`Model::cells`].
+struct Effects {
+    /// Outcome per unit of coefficient that the prior is about: that of all media, less that of
+    /// `Model::prior_media`.
+    unit_outcome: Vec<f64>,
+    beta: Vec<f64>,
 }
 
 fn add_scaled(out: &mut [f64], scale: f64, x: &[f64]) {
