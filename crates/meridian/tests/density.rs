@@ -3,7 +3,7 @@
 use meridian::analysis::{Analyzer, Scenario, Scope};
 use meridian::data::InputData;
 use meridian::holdout::{HeldOutPeriod, Holdout};
-use meridian::model::{CalibrationPeriod, MediaEffects, Model, ModelSpec, PriorType};
+use meridian::model::{CalibrationPeriod, MediaEffects, Model, ModelSpec, Pass, PriorType};
 use meridian::prior::Prior;
 use meridian::transform::{Decay, Knots};
 use serde_json::{Value, json};
@@ -351,13 +351,13 @@ fn unbounded_gradient_matches_finite_differences() {
         let q: Vec<f64> = (0..model.dim()).map(|i| (i as f64 * 0.7).sin() * 0.5).collect();
         let mut grad = vec![0.0; q.len()];
         let mut unused = vec![0.0; q.len()];
-        model.log_density(&q, &mut grad);
+        model.log_density(&q, &mut grad, &mut Pass::default());
         for i in 0..q.len() {
             let h = 1e-5;
             let mut at = |x: f64| {
                 let mut q = q.clone();
                 q[i] = x;
-                model.log_density(&q, &mut unused)
+                model.log_density(&q, &mut unused, &mut Pass::default())
             };
             let slope = (at(q[i] + h) - at(q[i] - h)) / (2.0 * h);
             assert!(
