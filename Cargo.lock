@@ -818,6 +818,7 @@ dependencies = [
  "csv",
  "libm",
  "nuts-rs",
+ "pulp",
  "rand_distr",
  "schemars",
  "serde",

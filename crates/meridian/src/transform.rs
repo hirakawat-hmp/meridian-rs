@@ -158,27 +158,16 @@ pub fn adstock(media: &[f64], weights: &[f64], out: &mut [f64]) {
     }
 }
 
-/// Backward pass of [`adstock`]: adds to the gradients of the weights and, if
-/// given, of the media.
-pub fn adstock_back(
-    media: &[f64],
-    weights: &[f64],
-    d_out: &[f64],
-    d_weights: &mut [f64],
-    mut d_media: Option<&mut [f64]>,
-) {
-    let start = media.len() - d_out.len();
+/// Backward pass of [`adstock`]: adds to the gradient of the media.
+pub fn adstock_back(weights: &[f64], d_out: &[f64], d_media: &mut [f64]) {
+    let start = d_media.len() - d_out.len();
     for (lag, w) in weights.iter().enumerate() {
         let skip = lag.saturating_sub(start);
         if skip >= d_out.len() {
             break;
         }
-        let from = start + skip - lag;
-        d_weights[lag] += dot(&d_out[skip..], &media[from..]);
-        if let Some(d_media) = d_media.as_deref_mut() {
-            for (dx, d) in d_media[from..].iter_mut().zip(&d_out[skip..]) {
-                *dx += w * d;
-            }
+        for (dx, d) in d_media[start + skip - lag..].iter_mut().zip(&d_out[skip..]) {
+            *dx += w * d;
         }
     }
 }
@@ -198,33 +187,6 @@ pub fn hill_all(xs: &[f64], ec: f64, slope: f64) -> Vec<f64> {
     } else {
         xs.iter().map(|x| hill(*x, ec, slope)).collect()
     }
-}
-
-/// Backward pass of [`hill_all`]: multiplies each of `d_out` by the derivative in `x` and
-/// returns the gradient of the slope, or 0 if the slope is not free.
-pub fn hill_back(xs: &[f64], ec: f64, slope: f64, slope_is_free: bool, d_out: &mut [f64]) -> f64 {
-    if slope == 1.0 && !slope_is_free {
-        for (x, d) in xs.iter().zip(d_out) {
-            *d *= ec / ((x + ec) * (x + ec));
-        }
-        return 0.0;
-    }
-    let mut d_slope = 0.0;
-    for (x, d) in xs.iter().zip(d_out) {
-        // shortcut: 0 at x = 0, where a slope below 1 is infinitely steep. Upstream gets NaN there;
-        // revisit if a channel with a sampled slope has long runs without media.
-        if *x <= 0.0 {
-            *d = 0.0;
-            continue;
-        }
-        let h = hill(*x, ec, slope);
-        let spread = *d * h * (1.0 - h);
-        if slope_is_free {
-            d_slope += spread * (x / ec).ln();
-        }
-        *d = spread * slope / x;
-    }
-    d_slope
 }
 
 #[cfg(test)]

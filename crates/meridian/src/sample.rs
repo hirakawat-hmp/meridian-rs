@@ -9,7 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::Result;
-use crate::model::Model;
+use crate::model::{Model, Pass};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -83,7 +83,7 @@ fn run_chain(
     let mut nuts = DiagNutsSettings { num_tune: settings.n_tune as u64, ..Default::default() };
     nuts.adapt_options.step_size_settings.target_accept = settings.target_accept;
     let mut rng = StdRng::seed_from_u64(settings.seed.wrapping_add(chain << 32));
-    let mut sampler = nuts.new_chain(chain, CpuMath::new(Density(model)), &mut rng)?;
+    let mut sampler = nuts.new_chain(chain, CpuMath::new(Density(model, Pass::default())), &mut rng)?;
 
     // Like Stan, start at a random point of the unbounded space.
     let mut attempts = 0;
@@ -119,7 +119,7 @@ fn check_go_on(go_on: &dyn Fn() -> bool) -> Result<()> {
     if go_on() { Ok(()) } else { Err("the sampling was stopped".into()) }
 }
 
-struct Density<'a>(&'a Model);
+struct Density<'a>(&'a Model, Pass);
 
 /// The density is not finite. The sampler treats this as a divergence.
 #[derive(Debug)]
@@ -155,7 +155,7 @@ impl CpuLogpFunc for Density<'_> {
     }
 
     fn logp(&mut self, position: &[f64], gradient: &mut [f64]) -> std::result::Result<f64, NotFinite> {
-        let lp = self.0.log_density(position, gradient);
+        let lp = self.0.log_density(position, gradient, &mut self.1);
         if lp.is_finite() && gradient.iter().all(|g| g.is_finite()) { Ok(lp) } else { Err(NotFinite) }
     }
 

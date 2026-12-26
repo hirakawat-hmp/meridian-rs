@@ -4,7 +4,7 @@
 use std::hint::black_box;
 use std::time::Instant;
 
-use meridian::model::{Model, ModelSpec};
+use meridian::model::{Model, ModelSpec, Pass};
 use meridian::sample::{SampleSettings, sample_posterior};
 
 #[path = "../tests/sample_data/mod.rs"]
@@ -17,11 +17,12 @@ fn main() -> meridian::Result<()> {
         let model = Model::new(&data, &ModelSpec::default())?;
         let q: Vec<f64> = (0..model.dim()).map(|i| (i as f64 * 0.7).sin() * 0.5).collect();
         let mut grad = vec![0.0; q.len()];
+        let mut pass = Pass::default();
         // The fastest of several runs is the least disturbed by other programs.
         let run = |_| {
             let start = Instant::now();
             for _ in 0..500 {
-                black_box(model.log_density(black_box(&q), &mut grad));
+                black_box(model.log_density(black_box(&q), &mut grad, &mut pass));
             }
             start.elapsed().as_secs_f64() / 500.0
         };
